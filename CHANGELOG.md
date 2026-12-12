@@ -2,6 +2,19 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.2 - 2026-12-12 (Phase 1 static analysis of stock V3.02 & open-firmware gap audit)
+
+- **Toolchain Installed:**
+  - Installed `Arm.GnuArmEmbeddedToolchain` (`14.2.1`, GNU `objdump 2.43.1`) via `winget` and disassembled `backups/ps2342-06b_v3.02_stock.bin` at Flash base `0x00002000`.
+- **Stock `V3.02` Static Analysis Findings:**
+  - Unpacked ARMCC LZ77 `.data` image (`0xA2F4` -> `0x10000000..0x100005F3`), confirming `V3.02 05.12.12`, `12 MHz` crystal -> `72 MHz` CCLK / `48 MHz` USB, and `FLASH_CAL` at `0x0000E000` (exact layout match with `UnifiedEngineering`).
+  - Verified 1-to-1 GPIO pinout match (`0x5BA0`) with `UnifiedEngineering/gpiomap.h` across Ports 0, 1, 2, and 4 (encoders, buttons, HT1621 LCD SPI, Tracking LED, CH1/CH2 `RESET`/`ISP` pins, `UART0`/`UART1`).
+  - Mapped the entire USB binary dispatch table (`0x3F08..0x4AAA`): verified all 16 documented objects (`0x00..0x48`), confirmed remote Tracking IS supported in `V3.02` via Object `0x36` (`mask=0xF0`, `0xF0` ON / `0xE0` OFF — explaining why `psu_ps2k_driver.py`'s `mask=0x02` returned `0x30`), confirmed OVP/OCP max `0x6E00` (`110%`), and catalogued 22 service-mode-gated undocumented objects (`0x50..0x58` riser calibration, `0x95..0x99`, `0xA0..0xA7`) without extracting vendor service credentials.
+  - Verified front<->riser UART protocol (`500 kbps`, `0x16`/`0x17`/`0x82` frames, 8-bit checksum, 23-entry riser object table `0x00..0x16` at `0x9FF0`/`0xA164`) matches `UnifiedEngineering` byte-for-byte.
+  - **Root-Cause Proof:** Confirmed `0x8348` and `0x45F4` copy riser `0x17` `Vact`/`Iact` straight into Object `0x47` unmodified — proving CH2's `0.0000 A` zero-clamping (up to ~22 mA) and `-16 mA` / `+102 mV` errors originate entirely on the riser board. Also located the front-panel LCD floor-truncation bug (`0x842E..0x8446`).
+- **Files Added:**
+  - `docs/phase1-static-analysis.md`: full Phase 1 static analysis and stock vs `UnifiedEngineering` gap audit table.
+
 ## 0.0.1 - 2026-12-12 (Phase 0 hardware, bootloader, isolation & reference audit)
 
 - **Bootloader & Stock Backup (`PS2000T`):**
