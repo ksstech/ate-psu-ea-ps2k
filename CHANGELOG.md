@@ -2,6 +2,21 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.5 - 2026-12-12 (Stage 1 read-only diagnostic & backup dumper firmware + host tool)
+
+- **Stage 1 Read-Only Dumper Firmware (`firmware/dumper/`):**
+  - Built minimal bare-metal `LPC1752` diagnostic/backup `firmware.bin` via `CMake` + `Ninja` + `arm-none-eabi-gcc 14.2.1 -Os` (`13,336 / 36,864` bytes, `23,528` B free, `data=84`, `bss=304`, zero compiler warnings).
+  - Verified `PS2000T` bootloader jump slide via disassembly (`0x2000 = 0x10003000`, `0x2004 = 0xF018F8DF` `ldr.w pc, [pc, #24]`, `0x2020 = 0x000020CD` naked `ResetISR` setting `MSP` and `SCB->VTOR` before entering C).
+  - Fixed upstream `UE` `PORT1_DIR_MASK` parenthesization bug, kept HC244#2 enables (`P0.6`/`P0.7`) low, and held both risers safely in reset (`RESET=0`) when idle; never enables PSU outputs and contains zero Flash erase/write code.
+  - Implemented USB CDC VCP (`VID=0x232E, PID=0x0018`, `PS2342-06B Dumper`) with short-packet termination to avoid 64-byte `usbser.sys` stalls, HT1621 LCD status banner (`dUMP  01` / `rEAdOnLy`), Tracking LED heartbeat, and line commands: `*IDN?`, `INFO?` (IAP Part ID, Boot Version, UID, `0x02FC` CRP word, blank checks on S11/S12/S13/S15, `FLASH_CAL` summary), `FLASH:READ` (CRC-16-CCITT per 16-byte line, bounded by IAP-detected Flash size), `RISER:NORM <1|2>` (500 kbps read-only `0x82` Get for objects `0x00..0x16`), `RISER:ISP <1|2>` (NXP UART ISP sync + `J`/`K`/`N`), `RISER:READ <1|2>` (documented `R` uuencode read in 256 B chunks, stopping cleanly with `ERR:CRP_ENABLED` on code `19`), and `RISER:HOLD`.
+- **Host Verification & Capture Scripts (`tools/`):**
+  - `tools/verify_bin.py`: post-build binary validator checking `<= 36,864` B window, MSP range, `0x2004` trampoline opcode, and valid Thumb `ResetISR`.
+  - `tools/dump_all.py`: zero-dependency capture script (uses `pyserial` if installed, else built-in Win32 `ctypes` serial driver) that archives front Flash (`0x0000..0x1FFF`, `0xB000..0xDFFF`, `0xE000..0xEFFF`, `0xF000..0xFFFF`), both risers' normal-mode objects, and both risers' 32 KB Flash images (respecting CRP), checks CH1 vs CH2 byte-for-byte parity, and writes a SHA-256 manifest in `backups/` (gitignored). Verified offline with `--self-test`.
+- **Files Added:**
+  - `firmware/CMakeLists.txt`, `firmware/cmake/arm-none-eabi.cmake`, `firmware/ld/lpc1752_app.ld`
+  - `firmware/dumper/board_pins.h`, `startup_lpc1752.c`, `sysinit.c`, `lcd_status.{h,c}`, `usb_desc.c`, `usb_cdc.{h,c}`, `riser_if.{h,c}`, `main.c`
+  - `tools/verify_bin.py`, `tools/dump_all.py`
+
 ## 0.0.4 - 2026-12-12 (Complete hardware, riser, foundation & bootloader risk reference)
 
 - **Detailed Research & Trade-Off Documentation (`docs/hardware-and-firmware-reference.md`):**
