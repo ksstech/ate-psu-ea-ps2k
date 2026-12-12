@@ -65,8 +65,28 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 
 *(The remaining `±17 mV` (`0.04%` FS) U-shaped residual is the intrinsic second-order INL of the `LPC1315` 12-bit SAR ADC and analog PWM buffer — already **4×–5× tighter** than EA's `0.2%` / `±84 mV` specification while staying 100% compatible with linear `(gain, offset)` math.)*
 
-### 3.2 Low-Current Zero-Clamping Fix (`CH1` & `CH2`)
-- **CH1 `IACT`:** `offset -897 -> -860` (`gain = 60205` preserved); unloaded signed readback improved from **`-38` counts (`-8.9 mA`) -> `0` counts (`0.00 mA`)**.
+### 3.2 Voltage Setpoint & Readback (`CH2`, `0.5 V .. 42.0 V`)
+5-point ordinary least-squares calibration (`2, 10, 20, 30, 40 V`) via `tools/cal_voltage_dmm.py --channel 2 --zero-current --cold-verify`:
+- `CH2 VSET`: `gain 35871 -> 36135`, `offset +442 -> +417`
+- `CH2 VACT`: `gain 60245 -> 59749`, `offset -179 -> -166`
+- Persisted alongside CH1 in Sector 15 NVM (`slot=7 seq=8 crc=0x7623FB10`), verified across Shelly cold power-cycle (`10.000 V` spot-check: `DMM = 9.998343 V` / `-1.66 mV`, `PSU = 10.001 V` / `+2.66 mV`).
+
+| Setpoint | Pre-Cal Set Err | Pre-Cal Meas Err | **Calibrated `0.4.0` DMM V** | **Calibrated Set Err** | **Calibrated Meas Err** |
+|---:|---:|---:|---:|---:|---:|
+| `0.500 V` | — | — | `0.521854 V` | `+21.85 mV` | **`+0.15 mV`** |
+| `1.000 V` | `+84.11 mV` | `-21.11 mV` | `1.019914 V` | **`+19.91 mV`** | **`-8.91 mV`** |
+| `2.000 V` | — | — | `2.015769 V` | **`+15.77 mV`** | **`-7.77 mV`** |
+| `5.000 V` | `+38.77 mV` | `+27.23 mV` | `5.004399 V` | **`+4.40 mV`** | **`+4.60 mV`** |
+| `10.000 V` | `-8.51 mV` | `+73.51 mV` | `9.992675 V` | **`-7.33 mV`** | **`+8.33 mV`** |
+| `15.000 V` | — | — | `14.986206 V` | **`-13.79 mV`** | **`-4.21 mV`** |
+| `20.000 V` | `-91.30 mV` | `+136.30 mV` | `19.983403 V` | **`-16.60 mV`** | **`-10.40 mV`** |
+| `30.000 V` | `-153.14 mV` | `+239.14 mV` | `29.991915 V` | **`-8.09 mV`** | **`+10.09 mV`** |
+| `40.000 V` | — | — | `40.008669 V` | **`+8.67 mV`** | **`-6.67 mV`** |
+| `42.000 V` | `-221.31 mV` | `+324.31 mV` | `42.017230 V` | **`+17.23 mV`** | **`-1.23 mV`** |
+| **Max \|Err\|** | **`221.31 mV`** | **`324.31 mV`** | — | **`21.85 mV` (`0.052%` FS, 10× better)** | **`10.40 mV` (`0.025%` FS, 31× better)** |
+
+### 3.3 Low-Current Zero-Clamping Fix (`CH1` & `CH2`)
+- **CH1 `IACT`:** `offset -897 -> -858` (`gain = 60205` preserved); unloaded signed readback improved from **`-38` counts (`-8.9 mA`) -> `0` counts (`0.00 mA`)**.
 - **CH2 `IACT`:** `offset -1089 -> -1021` (`gain = 65357` preserved); unloaded signed readback improved from **`-70` counts (`-16.4 mA`, which caused `22.4 mA` loads to clamp to `0.000 A`) -> `0` counts (`0.00 mA`)**.
 
 ---
@@ -90,9 +110,5 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 ---
 
 ## 5. Next Optional Bench Steps (When Ready)
-1. **Calibrate CH2 Voltage:** Move the Keysight `34465A` leads from `OUT1` to `OUT2` and run:
-   ```powershell
-   python tools/cal_voltage_dmm.py --channel 2 --cold-verify
-   ```
-2. **Loaded Current Calibration (`ISET`/`IACT` gain):** When an electronic load or precision shunt is connected in series with the `34465A`, `CAL:COEF ISET,...` and `CAL:COEF IACT,...` can trim full-scale current gain in the exact same way.
-3. **Optional Permanent Riser Flash:** Not required (RAM-boot adds `< 0.9 s` at power-on and keeps stock `V4.06` untouched in riser Flash as an instant fallback).
+1. **Loaded Current Calibration (`ISET`/`IACT` gain):** When an electronic load or precision shunt is connected in series with the `34465A`, `CAL:COEF ISET,...` and `CAL:COEF IACT,...` can trim full-scale current gain in the exact same way.
+2. **Optional Permanent Riser Flash:** Not required (RAM-boot adds `< 0.9 s` at power-on and keeps stock `V4.06` untouched in riser Flash as an instant fallback).
