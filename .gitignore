@@ -1,0 +1,40 @@
+# Build outputs (ARM GCC / MCUXpresso / CMake / Ninja)
+build/
+Debug/
+Release/
+*.o
+*.d
+*.elf
+*.axf
+*.map
+*.lst
+*.hex
+*.srec
+*.su
+*.cyclo
+
+# Proprietary stock firmware dumps and vendor packages (never commit)
+backups/
+dumps/
+stock_firmware/
+*.bin
+*.upd
+
+# Reverse-engineering project databases (large / local)
+*.gpr
+*.rep/
+*.idb
+*.i64
+*.bndb
+*.rzdb
+
+# IDE / OS noise
+.vscode/
+.settings/
+.cproject
+.project
+.metadata/
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
