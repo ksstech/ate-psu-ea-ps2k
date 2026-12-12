@@ -2,6 +2,21 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.8 - 2026-12-12 (Stage 3.1 bare-metal front-panel core & stock V4.06 riser bridge)
+
+- **Stage 3.1 Bare-Metal Front-Panel Firmware (`firmware/app/` -> `ps2342_open.bin`):**
+  - Built standalone bare-metal `LPC1752` application (`15,268 / 36,864` B, `21,596` B free, `data=84`, `bss=988`, zero compiler warnings).
+  - Implemented `startup_app.c` with `PS2000T` boot slide + `4.0 s` hardware watchdog (`LPC_WWDT`) + `HardFault`/`WDTOF`/boot-fail-counter auto-recovery to the `0xB000` resident Mini-Updater via `NVIC_SystemReset()`.
+  - Implemented read-only `FLASH_CAL` (`0xE000`) identity loader (`PS 2342-06B`, S/N `2818700657`, `42 V / 6 A / 100 W`) and `500 kbps` `UART0`/`UART1` stock `V4.06` riser bridge (`riser_link.{h,c}`, `20 Hz` per-channel `0x16`/`0x17` polling, OVP/OCP `0x84` updates, safe output-OFF boot).
+  - Implemented full dual-HT1621 7-segment + annunciator display driver (`display.{h,c}`) with exact half-up rounding (fixing `V3.02`'s trailing-digit truncation bug) and virtual LCD snapshot (`DIAG:LCD?`).
+  - Implemented `EINT3` quadrature rotary encoder driver with velocity acceleration (`1x`/`4x`/`10x`) and 25 ms debounced keypad handler (`keypad.{h,c}`).
+- **Live Bench Verification (7/7 Checks Passed):**
+  - Flashed hands-free via `tools/flash_front.py` (`5.59 s`, CRC-32 `0x231C70E0`) and enumerated on `COM17`.
+  - Verified CH1 & CH2 stock `V4.06` risers polling continuously at `20 Hz` (`808` frames, `0` RX errors), Keysight `34465A` confirming `OUT1 = +0.25 mV` (safely OFF), `4.0 s` WDT feeding stably across `4.5 s`, hands-free `SYST:FWUP:ENTER` -> `0xB000` Updater -> `REBOOT` round-trip, and clean Shelly cold power-cycle survival.
+- **Files Added / Updated:**
+  - `firmware/app/app_board.h`, `startup_app.c`, `usb_desc_app.c`, `usb_cdc_app.c`, `display.{h,c}`, `keypad.{h,c}`, `riser_link.{h,c}`, `main.c`
+  - `firmware/CMakeLists.txt`
+
 ## 0.0.7 - 2026-12-12 (Stage 3.0 resident 0xB000 updater, installer & bench automation tools)
 
 - **Bench Automation Hardware Verified Live:**

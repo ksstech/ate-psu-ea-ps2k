@@ -146,3 +146,41 @@ add_custom_command(TARGET updater_installer.elf POST_BUILD
     COMMAND python "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/updater_installer.bin"
     COMMENT "Generating and verifying updater_installer.bin for PS2000T"
 )
+
+# Stage 3.1+: Open Front-Panel Firmware (bare-metal, <= 36 KB)
+add_executable(ps2342_open.elf
+    app/startup_app.c
+    dumper/sysinit.c
+    app/usb_desc_app.c
+    app/usb_cdc_app.c
+    app/display.c
+    app/keypad.c
+    app/riser_link.c
+    app/main.c
+)
+target_include_directories(ps2342_open.elf PRIVATE
+    common
+    app
+    dumper
+    "${UE_FRONT_DIR}"
+)
+target_link_libraries(ps2342_open.elf PRIVATE
+    lpc175x_hal
+    "${LPC17_DIR}/libs/libusbd_175x_6x_lib.a"
+)
+target_link_options(ps2342_open.elf PRIVATE
+    -mcpu=cortex-m3
+    -mthumb
+    -Os
+    -Wl,--gc-sections
+    --specs=nano.specs
+    --specs=nosys.specs
+    -T "${CMAKE_SOURCE_DIR}/ld/lpc1752_app.ld"
+    -Wl,-Map=${CMAKE_BINARY_DIR}/ps2342_open.map
+)
+add_custom_command(TARGET ps2342_open.elf POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:ps2342_open.elf> ${CMAKE_BINARY_DIR}/ps2342_open.bin
+    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:ps2342_open.elf>
+    COMMAND python "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/ps2342_open.bin"
+    COMMENT "Generating and verifying ps2342_open.bin"
+)

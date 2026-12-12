@@ -1,0 +1,295 @@
+#include "riser_link.h"
+#include "app_board.h"
+#include <string.h>
+
+typedef struct {
+    uint32_t magic;
+    uint32_t flags[4];
+    char     model[16];
+    char     serial[16];
+    char     article[16];
+    char     aux_id[16];
+    char     fw_ver[16];
+    uint32_t dev_class;
+    float    nom_v;
+    float    nom_i;
+    float    nom_p;
+} flash_cal_raw_t;
+
+#define FLASH_CAL_ADDR 0x0000E000UL
+
+psu_identity_t g_psu_id;
+psu_ch_t       g_ch[2];
+bool           g_tracking = false;
+bool           g_remote   = false;
+
+static uint32_t s_last_poll_ms = 0;
+static uint8_t  s_poll_ch      = 0;
+
+static uint8_t sum8(const uint8_t *b, uint32_t n) {
+    uint32_t s = 0;
+    for (uint32_t i = 0; i < n; i++) s += b[i];
+    return (uint8_t)s;
+}
+
+static void copy_cstr(char *dst, const char *src, uint32_t max_len) {
+    uint32_t i = 0;
+    while (i < max_len && src[i] >= 0x20 && src[i] <= 0x7E) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+static void load_flash_cal(void) {
+    const volatile flash_cal_raw_t *fc = (const volatile flash_cal_raw_t *)(uintptr_t)FLASH_CAL_ADDR;
+    if (fc->magic == 0x605745E1UL) {
+        copy_cstr(g_psu_id.model,   (const char *)fc->model,   16);
+        copy_cstr(g_psu_id.serial,  (const char *)fc->serial,  16);
+        copy_cstr(g_psu_id.article, (const char *)fc->article, 16);
+        float nv = fc->nom_v, ni = fc->nom_i, np = fc->nom_p;
+        g_psu_id.nom_mv = (nv > 1.0f && nv < 1000.0f) ? (uint32_t)(nv * 1000.0f + 0.5f) : 42000U;
+        g_psu_id.nom_ma = (ni > 0.1f && ni < 1000.0f) ? (uint32_t)(ni * 1000.0f + 0.5f) : 6000U;
+        g_psu_id.nom_mw = (np > 1.0f && np < 10000.0f) ? (uint32_t)(np * 1000.0f + 0.5f) : 100000U;
+    } else {
+        strcpy(g_psu_id.model,   "PS 2342-06B");
+        strcpy(g_psu_id.serial,  "0000000000");
+        strcpy(g_psu_id.article, "39200120");
+        g_psu_id.nom_mv = 42000U;
+        g_psu_id.nom_ma = 6000U;
+        g_psu_id.nom_mw = 100000U;
+    }
+}
+
+static void uart_init_500k(uint8_t ch) {
+    LPC_USART_T *u = riser_uart(ch);
+    Chip_UART_Init(u);
+    Chip_UART_SetBaud(u, 500000);
+    Chip_UART_ConfigData(u, UART_LCR_WLEN8 | UART_LCR_SBS_1BIT);
+    Chip_UART_SetupFIFOS(u, UART_FCR_FIFO_EN | UART_FCR_RX_RS | UART_FCR_TX_RS);
+    Chip_UART_TXEnable(u);
+}
+
+static void uart_flush(uint8_t ch) {
+    LPC_USART_T *u = riser_uart(ch);
+    Chip_UART_SetupFIFOS(u, UART_FCR_FIFO_EN | UART_FCR_RX_RS | UART_FCR_TX_RS);
+    uint8_t d;
+    while (Chip_UART_Read(u, &d, 1) > 0) {}
+}
+
+static bool riser_get_u16(uint8_t ch, uint8_t obj, uint16_t *out) {
+    LPC_USART_T *u = riser_uart(ch);
+    uint8_t tx[3] = { 0x82, obj, (uint8_t)(0x82 + obj) };
+    for (int attempt = 0; attempt < 2; attempt++) {
+        uart_flush(ch);
+        Chip_UART_SendBlocking(u, tx, 3);
+        uint8_t rx[12];
+        uint32_t n = 0, expect = 0;
+        uint32_t t0 = millis();
+        while ((uint32_t)(millis() - t0) < 30U) {
+            uint8_t b;
+            if (Chip_UART_Read(u, &b, 1) == 1) {
+                if (n < sizeof(rx)) rx[n++] = b;
+                if (n == 1 && (rx[0] & 0xF0) == 0x80) expect = (uint32_t)(rx[0] & 0x0F) + 1U;
+                if (expect && n >= expect) break;
+            }
+        }
+        if (expect == 5U && n >= 5U && rx[1] == obj && sum8(rx, 4) == rx[4]) {
+            *out = (uint16_t)((rx[2] << 8) | rx[3]);
+            return true;
+        }
+        delay_ms(5);
+    }
+    return false;
+}
+
+static bool riser_set_u16(uint8_t ch, uint8_t obj, uint16_t val) {
+    LPC_USART_T *u = riser_uart(ch);
+    uint8_t tx[5] = { 0x84, obj, (uint8_t)(val >> 8), (uint8_t)(val & 0xFF), 0 };
+    tx[4] = sum8(tx, 4);
+    uart_flush(ch);
+    Chip_UART_SendBlocking(u, tx, 5);
+    uint8_t rx[8];
+    uint32_t n = 0, expect = 0;
+    uint32_t t0 = millis();
+    while ((uint32_t)(millis() - t0) < 25U) {
+        uint8_t b;
+        if (Chip_UART_Read(u, &b, 1) == 1) {
+            if (n < sizeof(rx)) rx[n++] = b;
+            if (n == 1 && (rx[0] & 0xF0) == 0x80) expect = (uint32_t)(rx[0] & 0x0F) + 1U;
+            if (expect && n >= expect) break;
+        }
+    }
+    return (expect >= 3U && n >= expect && sum8(rx, expect - 1) == rx[expect - 1]);
+}
+
+void riser_link_init(void) {
+    memset(g_ch, 0, sizeof(g_ch));
+    load_flash_cal();
+
+    // Boot both stock V4.06 risers from internal Flash (ISP=1, RESET 0 -> 1)
+    for (uint8_t ch = 0; ch < 2; ch++) {
+        riser_reset(ch, false);
+        riser_isp(ch, true);
+        uart_init_500k(ch);
+        g_ch[ch].ovp_raw = PSU_RAW_MAX_PROT;
+        g_ch[ch].ocp_raw = PSU_RAW_MAX_PROT;
+    }
+    delay_ms(10);
+    riser_reset(0, true);
+    riser_reset(1, true);
+    delay_ms(350); // Hardware reset supervisor delay (~300 ms)
+
+    for (uint8_t ch = 0; ch < 2; ch++) {
+        uint16_t v = 0;
+        if (riser_get_u16(ch, 0x01, &v)) g_ch[ch].riser_fw = v;
+        if (riser_get_u16(ch, 0x02, &v)) g_ch[ch].riser_hw = v;
+        if (riser_get_u16(ch, 0x03, &v)) g_ch[ch].ovp_raw  = v;
+        if (riser_get_u16(ch, 0x04, &v)) g_ch[ch].ocp_raw  = v;
+        if (riser_get_u16(ch, 0x09, &v)) g_ch[ch].v_set_raw = (v <= PSU_RAW_MAX_SET) ? v : 0;
+        if (riser_get_u16(ch, 0x0A, &v)) g_ch[ch].i_set_raw = (v <= PSU_RAW_MAX_SET) ? v : 0;
+        if (riser_get_u16(ch, 0x15, &v)) g_ch[ch].pmax_raw = v;
+        g_ch[ch].out_req = false; // Always boot with outputs safely OFF
+    }
+}
+
+static void poll_one_channel(uint8_t ch) {
+    psu_ch_t *c = &g_ch[ch];
+
+    // Push pending OVP/OCP updates before normal 0x16 poll
+    if (c->ovp_dirty) {
+        if (riser_set_u16(ch, 0x03, c->ovp_raw)) c->ovp_dirty = false;
+    } else if (c->ocp_dirty) {
+        if (riser_set_u16(ch, 0x04, c->ocp_raw)) c->ocp_dirty = false;
+    }
+
+    uint8_t ctrl = (c->out_req ? 0x01U : 0x00U) | (c->ack_req ? 0x02U : 0x00U);
+    uint8_t tx[7] = {
+        0x16, ctrl,
+        (uint8_t)(c->v_set_raw >> 8), (uint8_t)(c->v_set_raw & 0xFF),
+        (uint8_t)(c->i_set_raw >> 8), (uint8_t)(c->i_set_raw & 0xFF),
+        0
+    };
+    tx[6] = sum8(tx, 6);
+
+    LPC_USART_T *u = riser_uart(ch);
+    uart_flush(ch);
+    Chip_UART_SendBlocking(u, tx, 7);
+
+    uint8_t rx[10];
+    uint32_t n = 0;
+    uint32_t t0 = millis();
+    while ((uint32_t)(millis() - t0) < 12U) {
+        uint8_t b;
+        if (Chip_UART_Read(u, &b, 1) == 1) {
+            if (n < sizeof(rx)) rx[n++] = b;
+            if (n >= 8U) break;
+        }
+    }
+
+    if (n == 8U && rx[0] == 0x17U && sum8(rx, 7) == rx[7]) {
+        c->status    = rx[1];
+        c->v_act_raw = (uint16_t)((rx[2] << 8) | rx[3]);
+        c->i_act_raw = (uint16_t)((rx[4] << 8) | rx[5]);
+        c->comm_ok   = true;
+        c->rx_ok_cnt++;
+        c->last_rx_ms = millis();
+        if (c->ack_req) c->ack_req = false;
+        // Sync out_req off if riser tripped an alarm
+        if (c->status & RSTAT_ALARM_MASK) c->out_req = false;
+    } else {
+        c->rx_err_cnt++;
+        if ((uint32_t)(millis() - c->last_rx_ms) > 500U) {
+            c->comm_ok = false;
+        }
+    }
+}
+
+void riser_link_poll(void) {
+    uint32_t now = millis();
+    if ((uint32_t)(now - s_last_poll_ms) < 25U) return; // 25 ms/ch -> 20 Hz per channel
+    s_last_poll_ms = now;
+    poll_one_channel(s_poll_ch);
+    s_poll_ch ^= 1U;
+}
+
+void riser_link_shutdown_all(void) {
+    g_ch[0].out_req = false;
+    g_ch[1].out_req = false;
+    poll_one_channel(0);
+    poll_one_channel(1);
+    riser_reset(0, false);
+    riser_reset(1, false);
+}
+
+uint32_t psu_raw_to_mv(uint16_t raw) {
+    return ((uint32_t)raw * g_psu_id.nom_mv + 12800U) / 25600U;
+}
+
+uint32_t psu_raw_to_ma(uint16_t raw) {
+    return ((uint32_t)raw * g_psu_id.nom_ma + 12800U) / 25600U;
+}
+
+uint16_t psu_mv_to_raw(uint32_t mv, uint16_t max_raw) {
+    uint32_t r = (mv * 25600U + (g_psu_id.nom_mv / 2U)) / g_psu_id.nom_mv;
+    return (r > max_raw) ? max_raw : (uint16_t)r;
+}
+
+uint16_t psu_ma_to_raw(uint32_t ma, uint16_t max_raw) {
+    uint32_t r = (ma * 25600U + (g_psu_id.nom_ma / 2U)) / g_psu_id.nom_ma;
+    return (r > max_raw) ? max_raw : (uint16_t)r;
+}
+
+void psu_set_v_raw(uint8_t ch, uint16_t raw) {
+    if (ch > 1) return;
+    if (raw > PSU_RAW_MAX_SET) raw = PSU_RAW_MAX_SET;
+    g_ch[ch].v_set_raw = raw;
+    if (g_tracking) g_ch[ch ^ 1U].v_set_raw = raw;
+}
+
+void psu_set_i_raw(uint8_t ch, uint16_t raw) {
+    if (ch > 1) return;
+    if (raw > PSU_RAW_MAX_SET) raw = PSU_RAW_MAX_SET;
+    g_ch[ch].i_set_raw = raw;
+    if (g_tracking) g_ch[ch ^ 1U].i_set_raw = raw;
+}
+
+void psu_set_ovp_raw(uint8_t ch, uint16_t raw) {
+    if (ch > 1) return;
+    if (raw > PSU_RAW_MAX_PROT) raw = PSU_RAW_MAX_PROT;
+    g_ch[ch].ovp_raw   = raw;
+    g_ch[ch].ovp_dirty = true;
+}
+
+void psu_set_ocp_raw(uint8_t ch, uint16_t raw) {
+    if (ch > 1) return;
+    if (raw > PSU_RAW_MAX_PROT) raw = PSU_RAW_MAX_PROT;
+    g_ch[ch].ocp_raw   = raw;
+    g_ch[ch].ocp_dirty = true;
+}
+
+void psu_set_output(uint8_t ch, bool on) {
+    if (ch > 1) return;
+    if (on && (g_ch[ch].status & RSTAT_ALARM_MASK)) return;
+    g_ch[ch].out_req = on;
+    if (g_tracking) {
+        if (!on || !(g_ch[ch ^ 1U].status & RSTAT_ALARM_MASK)) {
+            g_ch[ch ^ 1U].out_req = on;
+        }
+    }
+}
+
+void psu_ack_alarms(uint8_t ch) {
+    if (ch > 1) return;
+    g_ch[ch].ack_req = true;
+}
+
+void psu_set_tracking(bool on) {
+    g_tracking = on;
+    led_tracking(on);
+    if (on) {
+        g_ch[1].v_set_raw = g_ch[0].v_set_raw;
+        g_ch[1].i_set_raw = g_ch[0].i_set_raw;
+        g_ch[1].out_req   = g_ch[0].out_req;
+    }
+}
