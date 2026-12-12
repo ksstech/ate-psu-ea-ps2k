@@ -1,0 +1,466 @@
+#include "scpi.h"
+#include "app_board.h"
+#include "display.h"
+#include "nvm_store.h"
+#include "riser_link.h"
+#include "updater_abi.h"
+#include "usb_cdc.h"
+#include <string.h>
+
+extern void usb_cdc_disconnect(void);
+
+#define FW_VERSION_STR "0.2.0-s3.2"
+#define FWUP_TOKEN     "A55A1234"
+
+bool g_rwl = false;
+
+static uint8_t s_sel_ch = 0; // Active SCPI channel (0=CH1, 1=CH2)
+static uint8_t s_esr    = 0;
+
+// 8-entry SCPI error queue
+#define ERR_Q_SZ 8
+static int16_t s_err_q[ERR_Q_SZ];
+static uint8_t s_err_head = 0;
+static uint8_t s_err_tail = 0;
+
+static void err_push(int16_t code) {
+    uint8_t next = (uint8_t)((s_err_head + 1U) & (ERR_Q_SZ - 1U));
+    if (next != s_err_tail) {
+        s_err_q[s_err_head] = code;
+        s_err_head = next;
+    }
+    if (code <= -100 && code > -200)      s_esr |= (1U << 5); // CME
+    else if (code <= -200 && code > -300) s_esr |= (1U << 4); // EXE
+    else                                  s_esr |= (1U << 3); // DDE
+}
+
+static int16_t err_pop(void) {
+    if (s_err_head == s_err_tail) return 0;
+    int16_t code = s_err_q[s_err_tail];
+    s_err_tail = (uint8_t)((s_err_tail + 1U) & (ERR_Q_SZ - 1U));
+    return code;
+}
+
+static void err_clear(void) {
+    s_err_head = s_err_tail = 0;
+    s_esr = 0;
+}
+
+static char up_ch(char c) {
+    return (c >= 'a' && c <= 'z') ? (char)(c - 0x20) : c;
+}
+
+static bool ieq(const char *a, const char *b) {
+    while (*a && *b) {
+        if (up_ch(*a++) != up_ch(*b++)) return false;
+    }
+    return (*a == '\0' && *b == '\0');
+}
+
+// Parse fixed-point decimal (e.g. "12.345", "5", ".5") into signed milli-units
+static bool parse_milli(const char *s, int32_t *out) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (!*s) return false;
+    bool neg = false;
+    if (*s == '-') { neg = true; s++; }
+    else if (*s == '+') { s++; }
+
+    bool got_digit = false;
+    int32_t whole = 0;
+    while (*s >= '0' && *s <= '9') {
+        got_digit = true;
+        if (whole < 1000000) whole = whole * 10 + (*s - '0');
+        s++;
+    }
+    int32_t frac = 0;
+    int32_t mult = 100;
+    if (*s == '.') {
+        s++;
+        while (*s >= '0' && *s <= '9') {
+            got_digit = true;
+            if (mult > 0) {
+                frac += (*s - '0') * mult;
+                mult /= 10;
+            }
+            s++;
+        }
+    }
+    if (!got_digit) return false;
+    // Allow optional trailing unit letter (V/A) or whitespace
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == 'V' || *s == 'v' || *s == 'A' || *s == 'a') s++;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s != '\0') return false;
+
+    int32_t val = whole * 1000 + frac;
+    *out = neg ? -val : val;
+    return true;
+}
+
+static bool parse_bool_arg(const char *s, bool *out) {
+    while (*s == ' ' || *s == '\t') s++;
+    if (ieq(s, "1") || ieq(s, "ON"))  { *out = true;  return true; }
+    if (ieq(s, "0") || ieq(s, "OFF")) { *out = false; return true; }
+    return false;
+}
+
+static void put_milli(uint32_t milli) {
+    uint32_t whole = milli / 1000U;
+    uint32_t frac  = milli % 1000U;
+    usb_cdc_put_u32(whole);
+    char f[5] = {
+        '.',
+        (char)('0' + (frac / 100U) % 10U),
+        (char)('0' + (frac / 10U)  % 10U),
+        (char)('0' + (frac % 10U)),
+        '\0'
+    };
+    usb_cdc_puts(f);
+}
+
+static void emit_ch_state(uint8_t ch) {
+    const psu_ch_t *c = &g_ch[ch];
+    usb_cdc_puts(ch == 0 ? "CH1:" : "CH2:");
+    usb_cdc_puts(" ok=");      usb_cdc_put_u32(c->comm_ok ? 1 : 0);
+    usb_cdc_puts(" fw=");      usb_cdc_put_u32(c->riser_fw);
+    usb_cdc_puts(" hw=");      usb_cdc_put_u32(c->riser_hw);
+    usb_cdc_puts(" st=0x");    usb_cdc_put_hex8(c->status);
+    usb_cdc_puts(" vset_mv="); usb_cdc_put_u32(psu_raw_to_mv(c->v_set_raw));
+    usb_cdc_puts(" iset_ma="); usb_cdc_put_u32(psu_raw_to_ma(c->i_set_raw));
+    usb_cdc_puts(" vact_mv="); usb_cdc_put_u32(psu_raw_to_mv(c->v_act_raw));
+    usb_cdc_puts(" iact_ma="); usb_cdc_put_u32(psu_raw_to_ma(c->i_act_raw));
+    usb_cdc_puts(" ovp_mv=");  usb_cdc_put_u32(psu_raw_to_mv(c->ovp_raw));
+    usb_cdc_puts(" ocp_ma=");  usb_cdc_put_u32(psu_raw_to_ma(c->ocp_raw));
+    usb_cdc_puts(" rxok=");    usb_cdc_put_u32(c->rx_ok_cnt);
+    usb_cdc_puts(" rxerr=");   usb_cdc_put_u32(c->rx_err_cnt);
+    usb_cdc_puts("\r\n");
+}
+
+static void enter_updater_safely(void) {
+    if (!updater_is_present()) {
+        err_push(-200);
+        return;
+    }
+    usb_cdc_puts("OK\r\n");
+    delay_ms(40);
+    riser_link_shutdown_all();
+    usb_cdc_disconnect();
+    delay_ms(150);
+    LPC_RTC->GPREG[0] = BOOT_MAGIC_UPDATER;
+    LPC_RTC->GPREG[1] = 0;
+    NVIC_SystemReset();
+}
+
+static void nvm_capture_current(void) {
+    for (int ch = 0; ch < 2; ch++) {
+        g_nvm.v_set_raw[ch] = g_ch[ch].v_set_raw;
+        g_nvm.i_set_raw[ch] = g_ch[ch].i_set_raw;
+        g_nvm.ovp_raw[ch]   = g_ch[ch].ovp_raw;
+        g_nvm.ocp_raw[ch]   = g_ch[ch].ocp_raw;
+    }
+    g_nvm.tracking = g_tracking ? 1 : 0;
+}
+
+static void nvm_apply_saved(void) {
+    psu_set_output(0, false);
+    psu_set_output(1, false);
+    psu_set_tracking(false);
+    for (uint8_t ch = 0; ch < 2; ch++) {
+        g_ch[ch].v_set_raw = (g_nvm.v_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.v_set_raw[ch] : 0;
+        g_ch[ch].i_set_raw = (g_nvm.i_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.i_set_raw[ch] : 2560;
+        psu_set_ovp_raw(ch, g_nvm.ovp_raw[ch]);
+        psu_set_ocp_raw(ch, g_nvm.ocp_raw[ch]);
+    }
+    if (g_nvm.tracking) psu_set_tracking(true);
+}
+
+static void exec_one(char *cmd) {
+    // Trim leading/trailing whitespace and optional leading ':'
+    while (*cmd == ' ' || *cmd == '\t') cmd++;
+    if (*cmd == ':') cmd++;
+    size_t n = strlen(cmd);
+    while (n > 0 && (cmd[n - 1] == ' ' || cmd[n - 1] == '\t')) cmd[--n] = '\0';
+    if (n == 0) return;
+
+    // Split command header from argument at first space
+    char *arg = cmd;
+    while (*arg && *arg != ' ' && *arg != '\t') arg++;
+    if (*arg) {
+        *arg++ = '\0';
+        while (*arg == ' ' || *arg == '\t') arg++;
+    }
+
+    // --- IEEE 488.2 Common Commands ---
+    if (ieq(cmd, "*IDN?")) {
+        usb_cdc_puts("EA-Open,");
+        usb_cdc_puts(g_psu_id.model);
+        usb_cdc_puts(",");
+        usb_cdc_puts(g_psu_id.serial);
+        usb_cdc_puts("," FW_VERSION_STR "\r\n");
+        return;
+    }
+    if (ieq(cmd, "*RST")) {
+        psu_set_tracking(false);
+        for (uint8_t ch = 0; ch < 2; ch++) {
+            psu_set_output(ch, false);
+            g_ch[ch].v_set_raw = 0;
+            g_ch[ch].i_set_raw = 2560; // 10% Inom
+            psu_set_ovp_raw(ch, PSU_RAW_MAX_PROT);
+            psu_set_ocp_raw(ch, PSU_RAW_MAX_PROT);
+            psu_ack_alarms(ch);
+        }
+        s_sel_ch = 0;
+        return;
+    }
+    if (ieq(cmd, "*CLS")) { err_clear(); return; }
+    if (ieq(cmd, "*OPC")) { s_esr |= 1U; return; }
+    if (ieq(cmd, "*OPC?")) { usb_cdc_puts("1\r\n"); return; }
+    if (ieq(cmd, "*ESR?")) {
+        usb_cdc_put_u32(s_esr); usb_cdc_puts("\r\n");
+        s_esr = 0;
+        return;
+    }
+    if (ieq(cmd, "*STB?")) {
+        uint8_t stb = (s_err_head != s_err_tail) ? 0x04U : 0x00U;
+        if (s_esr) stb |= 0x20U;
+        usb_cdc_put_u32(stb); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "*SAV") || ieq(cmd, "SYST:NVM:SAVE") || ieq(cmd, "SYSTEM:NVM:SAVE")) {
+        nvm_capture_current();
+        if (!nvm_save()) err_push(-200);
+        return;
+    }
+    if (ieq(cmd, "*RCL")) {
+        if (g_nvm_slot >= 16U) { err_push(-200); return; }
+        nvm_apply_saved();
+        return;
+    }
+
+    // --- System Subsystem ---
+    if (ieq(cmd, "SYST:ERR?") || ieq(cmd, "SYSTEM:ERROR?")) {
+        int16_t e = err_pop();
+        if (e == 0)         usb_cdc_puts("0,\"No error\"\r\n");
+        else if (e == -100) usb_cdc_puts("-100,\"Command error\"\r\n");
+        else if (e == -222) usb_cdc_puts("-222,\"Data out of range\"\r\n");
+        else                usb_cdc_puts("-200,\"Execution error\"\r\n");
+        return;
+    }
+    if (ieq(cmd, "SYST:VERS?") || ieq(cmd, "SYSTEM:VERSION?")) {
+        usb_cdc_puts("1999.0\r\n");
+        return;
+    }
+    if (ieq(cmd, "SYST:REM") || ieq(cmd, "SYSTEM:REMOTE")) {
+        g_remote = true; g_rwl = false; return;
+    }
+    if (ieq(cmd, "SYST:RWL") || ieq(cmd, "SYSTEM:RWLOCK")) {
+        g_remote = true; g_rwl = true; return;
+    }
+    if (ieq(cmd, "SYST:LOC") || ieq(cmd, "SYSTEM:LOCAL")) {
+        g_remote = false; g_rwl = false; return;
+    }
+    if (ieq(cmd, "SYST:NVM:INFO?")) {
+        usb_cdc_puts("NVM: slot="); usb_cdc_put_u32(g_nvm_slot);
+        usb_cdc_puts(" seq=");      usb_cdc_put_u32(g_nvm.seq);
+        usb_cdc_puts(" crc=0x");    usb_cdc_put_hex32(g_nvm.crc32);
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "SYST:FWUP:ENTER")) {
+        if (strcmp(arg, FWUP_TOKEN) == 0) enter_updater_safely();
+        else err_push(-200);
+        return;
+    }
+    if (ieq(cmd, "SYST:REBOOT")) {
+        usb_cdc_puts("OK\r\n");
+        delay_ms(40);
+        riser_link_shutdown_all();
+        usb_cdc_disconnect();
+        delay_ms(150);
+        LPC_RTC->GPREG[0] = BOOT_MAGIC_NONE;
+        LPC_RTC->GPREG[1] = 0;
+        NVIC_SystemReset();
+        return;
+    }
+
+    // --- Instrument Channel Selection ---
+    if (ieq(cmd, "INST:NSEL?") || ieq(cmd, "INSTRUMENT:NSELECT?")) {
+        usb_cdc_put_u32(s_sel_ch + 1U); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "INST:NSEL") || ieq(cmd, "INSTRUMENT:NSELECT")) {
+        if (ieq(arg, "1"))      s_sel_ch = 0;
+        else if (ieq(arg, "2")) s_sel_ch = 1;
+        else err_push(-222);
+        return;
+    }
+    if (ieq(cmd, "INST?") || ieq(cmd, "INST:SEL?") || ieq(cmd, "INSTRUMENT:SELECT?")) {
+        usb_cdc_puts(s_sel_ch == 0 ? "CH1\r\n" : "CH2\r\n");
+        return;
+    }
+    if (ieq(cmd, "INST") || ieq(cmd, "INST:SEL") || ieq(cmd, "INSTRUMENT:SELECT")) {
+        if (ieq(arg, "CH1") || ieq(arg, "OUT1") || ieq(arg, "OUTP1"))      s_sel_ch = 0;
+        else if (ieq(arg, "CH2") || ieq(arg, "OUT2") || ieq(arg, "OUTP2")) s_sel_ch = 1;
+        else err_push(-222);
+        return;
+    }
+
+    // --- Output & Tracking ---
+    if (ieq(cmd, "OUTP?") || ieq(cmd, "OUTP:STAT?") || ieq(cmd, "OUTPUT?") || ieq(cmd, "OUTPUT:STATE?")) {
+        usb_cdc_puts((g_ch[s_sel_ch].status & RSTAT_OUT_ON) ? "1\r\n" : "0\r\n");
+        return;
+    }
+    if (ieq(cmd, "OUTP") || ieq(cmd, "OUTP:STAT") || ieq(cmd, "OUTPUT") || ieq(cmd, "OUTPUT:STATE")) {
+        bool on = false;
+        if (!parse_bool_arg(arg, &on)) { err_push(-100); return; }
+        g_remote = true;
+        psu_set_output(s_sel_ch, on);
+        return;
+    }
+    if (ieq(cmd, "OUTP:TRAC?") || ieq(cmd, "OUTP:TRAC:STAT?") || ieq(cmd, "OUTPUT:TRACK?")) {
+        usb_cdc_puts(g_tracking ? "1\r\n" : "0\r\n");
+        return;
+    }
+    if (ieq(cmd, "OUTP:TRAC") || ieq(cmd, "OUTP:TRAC:STAT") || ieq(cmd, "OUTPUT:TRACK")) {
+        bool on = false;
+        if (!parse_bool_arg(arg, &on)) { err_push(-100); return; }
+        g_remote = true;
+        psu_set_tracking(on);
+        return;
+    }
+    if (ieq(cmd, "OUTP:PROT:CLE") || ieq(cmd, "OUTPUT:PROTECTION:CLEAR")) {
+        psu_ack_alarms(s_sel_ch);
+        return;
+    }
+
+    // --- Voltage / Current Setpoints & OVP / OCP ---
+    if (ieq(cmd, "VOLT?") || ieq(cmd, "VOLT:LEV?") || ieq(cmd, "SOUR:VOLT?") || ieq(cmd, "VOLTAGE?")) {
+        put_milli(psu_raw_to_mv(g_ch[s_sel_ch].v_set_raw));
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "VOLT") || ieq(cmd, "VOLT:LEV") || ieq(cmd, "SOUR:VOLT") || ieq(cmd, "VOLTAGE")) {
+        int32_t mv = 0;
+        if (!parse_milli(arg, &mv)) { err_push(-100); return; }
+        if (mv < 0 || (uint32_t)mv > g_psu_id.nom_mv) { err_push(-222); return; }
+        g_remote = true;
+        psu_set_v_raw(s_sel_ch, psu_mv_to_raw((uint32_t)mv, PSU_RAW_MAX_SET));
+        return;
+    }
+    if (ieq(cmd, "CURR?") || ieq(cmd, "CURR:LEV?") || ieq(cmd, "SOUR:CURR?") || ieq(cmd, "CURRENT?")) {
+        put_milli(psu_raw_to_ma(g_ch[s_sel_ch].i_set_raw));
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "CURR") || ieq(cmd, "CURR:LEV") || ieq(cmd, "SOUR:CURR") || ieq(cmd, "CURRENT")) {
+        int32_t ma = 0;
+        if (!parse_milli(arg, &ma)) { err_push(-100); return; }
+        if (ma < 0 || (uint32_t)ma > g_psu_id.nom_ma) { err_push(-222); return; }
+        g_remote = true;
+        psu_set_i_raw(s_sel_ch, psu_ma_to_raw((uint32_t)ma, PSU_RAW_MAX_SET));
+        return;
+    }
+    if (ieq(cmd, "VOLT:PROT?") || ieq(cmd, "VOLT:PROT:LEV?") || ieq(cmd, "SOUR:VOLT:PROT?")) {
+        put_milli(psu_raw_to_mv(g_ch[s_sel_ch].ovp_raw));
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "VOLT:PROT") || ieq(cmd, "VOLT:PROT:LEV") || ieq(cmd, "SOUR:VOLT:PROT")) {
+        int32_t mv = 0;
+        uint32_t max_ovp = (g_psu_id.nom_mv * 11U) / 10U;
+        if (!parse_milli(arg, &mv)) { err_push(-100); return; }
+        if (mv < 0 || (uint32_t)mv > max_ovp) { err_push(-222); return; }
+        g_remote = true;
+        psu_set_ovp_raw(s_sel_ch, psu_mv_to_raw((uint32_t)mv, PSU_RAW_MAX_PROT));
+        return;
+    }
+    if (ieq(cmd, "CURR:PROT?") || ieq(cmd, "CURR:PROT:LEV?") || ieq(cmd, "SOUR:CURR:PROT?")) {
+        put_milli(psu_raw_to_ma(g_ch[s_sel_ch].ocp_raw));
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "CURR:PROT") || ieq(cmd, "CURR:PROT:LEV") || ieq(cmd, "SOUR:CURR:PROT")) {
+        int32_t ma = 0;
+        uint32_t max_ocp = (g_psu_id.nom_ma * 11U) / 10U;
+        if (!parse_milli(arg, &ma)) { err_push(-100); return; }
+        if (ma < 0 || (uint32_t)ma > max_ocp) { err_push(-222); return; }
+        g_remote = true;
+        psu_set_ocp_raw(s_sel_ch, psu_ma_to_raw((uint32_t)ma, PSU_RAW_MAX_PROT));
+        return;
+    }
+
+    // --- Measurements & Questionable Status ---
+    if (ieq(cmd, "MEAS:VOLT?") || ieq(cmd, "MEAS:VOLT:DC?") || ieq(cmd, "MEASURE:VOLTAGE?")) {
+        put_milli(psu_raw_to_mv(g_ch[s_sel_ch].v_act_raw));
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "MEAS:CURR?") || ieq(cmd, "MEAS:CURR:DC?") || ieq(cmd, "MEASURE:CURRENT?")) {
+        put_milli(psu_raw_to_ma(g_ch[s_sel_ch].i_act_raw));
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "MEAS:POW?") || ieq(cmd, "MEAS:POW:DC?") || ieq(cmd, "MEASURE:POWER?")) {
+        uint32_t mv = psu_raw_to_mv(g_ch[s_sel_ch].v_act_raw);
+        uint32_t ma = psu_raw_to_ma(g_ch[s_sel_ch].i_act_raw);
+        uint32_t mw = (uint32_t)(((uint64_t)mv * (uint64_t)ma + 500U) / 1000U);
+        put_milli(mw);
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "STAT:QUES:COND?") || ieq(cmd, "STATUS:QUESTIONABLE:CONDITION?")) {
+        uint8_t st = g_ch[s_sel_ch].status;
+        uint32_t q = 0;
+        if (st & RSTAT_OUT_ON) {
+            q |= (1U << 8);
+            q |= (st & RSTAT_CC) ? (1U << 1) : (1U << 0);
+        }
+        if (st & RSTAT_OVP) q |= (1U << 4);
+        if (st & RSTAT_OCP) q |= (1U << 5);
+        if (st & RSTAT_OPP) q |= (1U << 6);
+        if (st & RSTAT_OT)  q |= (1U << 7);
+        usb_cdc_put_u32(q); usb_cdc_puts("\r\n");
+        return;
+    }
+
+    // --- Diagnostics ---
+    if (ieq(cmd, "DIAG:STATE?")) {
+        emit_ch_state(0);
+        emit_ch_state(1);
+        usb_cdc_puts("SYS: up_ms="); usb_cdc_put_u32(millis());
+        usb_cdc_puts(" track=");     usb_cdc_put_u32(g_tracking ? 1 : 0);
+        usb_cdc_puts(" rem=");       usb_cdc_put_u32(g_remote ? 1 : 0);
+        usb_cdc_puts(" upd=");       usb_cdc_put_u32(updater_is_present() ? 1 : 0);
+        usb_cdc_puts("\r\nOK\r\n");
+        return;
+    }
+    if (ieq(cmd, "DIAG:LCD?")) {
+        char txt[12];
+        uint16_t fl = 0;
+        display_get_snapshot(0, txt, &fl);
+        usb_cdc_puts("LCD1: \""); usb_cdc_puts(txt); usb_cdc_puts("\" fl=0x"); usb_cdc_put_hex16(fl); usb_cdc_puts("\r\n");
+        display_get_snapshot(1, txt, &fl);
+        usb_cdc_puts("LCD2: \""); usb_cdc_puts(txt); usb_cdc_puts("\" fl=0x"); usb_cdc_put_hex16(fl); usb_cdc_puts("\r\n");
+        usb_cdc_puts("OK\r\n");
+        return;
+    }
+
+    err_push(-100);
+}
+
+void scpi_init(void) {
+    s_sel_ch = 0;
+    err_clear();
+    g_rwl = false;
+}
+
+void scpi_process_line(char *line) {
+    // Support semicolon-chained SCPI commands (e.g. "INST:NSEL 1;VOLT 5.0;OUTP ON")
+    char *p = line;
+    while (p && *p) {
+        char *semi = strchr(p, ';');
+        if (semi) *semi = '\0';
+        exec_one(p);
+        p = semi ? (semi + 1) : NULL;
+    }
+}

@@ -155,7 +155,9 @@ add_executable(ps2342_open.elf
     app/usb_cdc_app.c
     app/display.c
     app/keypad.c
+    app/nvm_store.c
     app/riser_link.c
+    app/scpi.c
     app/main.c
 )
 target_include_directories(ps2342_open.elf PRIVATE

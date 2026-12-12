@@ -3,21 +3,17 @@
 #include "app_board.h"
 #include "display.h"
 #include "keypad.h"
+#include "nvm_store.h"
 #include "riser_link.h"
+#include "scpi.h"
 #include "usb_cdc.h"
 #include "updater_abi.h"
-#include <string.h>
-
-extern void usb_cdc_disconnect(void);
-
-#define FW_VERSION_STR "0.1.0-s3.1"
-#define FWUP_TOKEN     "A55A1234"
 
 static bool     s_preset_mode[2] = { false, false };
 static bool     s_v_fine[2]      = { false, false };
 static bool     s_i_fine[2]      = { false, false };
 static uint32_t s_preset_ms[2]   = { 0, 0 };
-static char     s_cmd_line[160];
+static char     s_cmd_line[200];
 
 static void refresh_display(uint8_t ch) {
     const psu_ch_t *c = &g_ch[ch];
@@ -36,22 +32,26 @@ static void refresh_display(uint8_t ch) {
     if (c->status & RSTAT_OCP) flags |= DISP_FLAG_OCP;
     if (c->status & RSTAT_OT)  flags |= DISP_FLAG_OT;
     if (g_remote)              flags |= DISP_FLAG_REMOTE;
+    if (g_rwl)                 flags |= DISP_FLAG_LOCK;
     if (s_preset_mode[ch])     flags |= DISP_FLAG_PRESET;
     if (s_v_fine[ch])          flags |= DISP_FLAG_VFINE;
     if (s_i_fine[ch])          flags |= DISP_FLAG_IFINE;
 
     uint16_t v_raw = s_preset_mode[ch] ? c->v_set_raw : c->v_act_raw;
     uint16_t i_raw = s_preset_mode[ch] ? c->i_set_raw : c->i_act_raw;
-    // Half-up rounding to 0.01 V (centivolts) and 0.001 A (milliamps)
-    uint32_t v_cv = (psu_raw_to_mv(v_raw) + 5U) / 10U;
-    uint32_t i_ma = psu_raw_to_ma(i_raw);
+    uint32_t v_cv  = (psu_raw_to_mv(v_raw) + 5U) / 10U;
+    uint32_t i_ma  = psu_raw_to_ma(i_raw);
     display_show_vi(ch, v_cv, i_ma, flags);
 }
 
 static void handle_local_ui(void) {
     uint16_t pressed = keypad_take_pressed();
+    if (g_rwl) {
+        // Remote With Lock: drain encoders/keys without acting
+        for (int i = 0; i < 4; i++) (void)keypad_take_enc_delta((enc_id_t)i);
+        return;
+    }
     if (pressed && g_remote) {
-        // Any front key exits soft remote (unless RWL is added in Stage 3.2)
         g_remote = false;
     }
 
@@ -102,84 +102,10 @@ static void handle_local_ui(void) {
     }
 }
 
-static void emit_ch_state(uint8_t ch) {
-    const psu_ch_t *c = &g_ch[ch];
-    usb_cdc_puts(ch == 0 ? "CH1:" : "CH2:");
-    usb_cdc_puts(" ok=");      usb_cdc_put_u32(c->comm_ok ? 1 : 0);
-    usb_cdc_puts(" fw=");      usb_cdc_put_u32(c->riser_fw);
-    usb_cdc_puts(" hw=");      usb_cdc_put_u32(c->riser_hw);
-    usb_cdc_puts(" st=0x");    usb_cdc_put_hex8(c->status);
-    usb_cdc_puts(" vset_mv="); usb_cdc_put_u32(psu_raw_to_mv(c->v_set_raw));
-    usb_cdc_puts(" iset_ma="); usb_cdc_put_u32(psu_raw_to_ma(c->i_set_raw));
-    usb_cdc_puts(" vact_mv="); usb_cdc_put_u32(psu_raw_to_mv(c->v_act_raw));
-    usb_cdc_puts(" iact_ma="); usb_cdc_put_u32(psu_raw_to_ma(c->i_act_raw));
-    usb_cdc_puts(" ovp_mv=");  usb_cdc_put_u32(psu_raw_to_mv(c->ovp_raw));
-    usb_cdc_puts(" ocp_ma=");  usb_cdc_put_u32(psu_raw_to_ma(c->ocp_raw));
-    usb_cdc_puts(" rxok=");    usb_cdc_put_u32(c->rx_ok_cnt);
-    usb_cdc_puts(" rxerr=");   usb_cdc_put_u32(c->rx_err_cnt);
-    usb_cdc_puts("\r\n");
-}
-
-static void enter_updater_safely(void) {
-    if (!updater_is_present()) {
-        usb_cdc_puts("ERR:NO_UPDATER\r\n");
-        return;
-    }
-    usb_cdc_puts("OK\r\n");
-    delay_ms(40);
-    riser_link_shutdown_all();
-    usb_cdc_disconnect();
-    delay_ms(150);
-    // Reset via NVIC_SystemReset so WDT is disabled before ResetISR_C jumps to 0xB000
-    LPC_RTC->GPREG[0] = BOOT_MAGIC_UPDATER;
-    LPC_RTC->GPREG[1] = 0;
-    NVIC_SystemReset();
-}
-
-static void dispatch_cmd(const char *line) {
-    if (strcmp(line, "*IDN?") == 0) {
-        usb_cdc_puts("EA-Open,");
-        usb_cdc_puts(g_psu_id.model);
-        usb_cdc_puts(",");
-        usb_cdc_puts(g_psu_id.serial);
-        usb_cdc_puts("," FW_VERSION_STR "\r\n");
-    } else if (strcmp(line, "DIAG:STATE?") == 0) {
-        emit_ch_state(0);
-        emit_ch_state(1);
-        usb_cdc_puts("SYS: up_ms="); usb_cdc_put_u32(millis());
-        usb_cdc_puts(" track=");     usb_cdc_put_u32(g_tracking ? 1 : 0);
-        usb_cdc_puts(" rem=");       usb_cdc_put_u32(g_remote ? 1 : 0);
-        usb_cdc_puts(" upd=");       usb_cdc_put_u32(updater_is_present() ? 1 : 0);
-        usb_cdc_puts("\r\nOK\r\n");
-    } else if (strcmp(line, "DIAG:LCD?") == 0) {
-        char txt[12];
-        uint16_t fl = 0;
-        display_get_snapshot(0, txt, &fl);
-        usb_cdc_puts("LCD1: \""); usb_cdc_puts(txt); usb_cdc_puts("\" fl=0x"); usb_cdc_put_hex16(fl); usb_cdc_puts("\r\n");
-        display_get_snapshot(1, txt, &fl);
-        usb_cdc_puts("LCD2: \""); usb_cdc_puts(txt); usb_cdc_puts("\" fl=0x"); usb_cdc_put_hex16(fl); usb_cdc_puts("\r\n");
-        usb_cdc_puts("OK\r\n");
-    } else if (strcmp(line, "SYST:FWUP:ENTER " FWUP_TOKEN) == 0) {
-        enter_updater_safely();
-    } else if (strcmp(line, "SYST:REBOOT") == 0) {
-        usb_cdc_puts("OK\r\n");
-        delay_ms(40);
-        riser_link_shutdown_all();
-        usb_cdc_disconnect();
-        delay_ms(150);
-        LPC_RTC->GPREG[0] = BOOT_MAGIC_NONE;
-        LPC_RTC->GPREG[1] = 0;
-        NVIC_SystemReset();
-    } else {
-        usb_cdc_puts("ERR:UNKNOWN_CMD\r\n");
-    }
-}
-
 int main(void) {
     SystemCoreClockUpdate();
     SysTick_Config(SystemCoreClock / 1000U);
 
-    // Safe GPIO init: keep HC244#2 enables low, risers in reset until riser_link_init
     LPC_GPIO[0].DIR = PORT0_DIR_MASK;
     LPC_GPIO[0].CLR = PORT0_DIR_MASK;
     LPC_GPIO[1].DIR = PORT1_DIR_MASK;
@@ -188,12 +114,14 @@ int main(void) {
 
     StopWatch_Init();
     display_init();
-    display_show_text(0, "OPEn 3-1", 0);
-    display_show_text(1, "bOOt    ", 0);
+    display_show_text(0, "OPEn 3-2", 0);
+    display_show_text(1, "SCPI    ", 0);
 
     wdt_arm_4s();
+    nvm_init();
     riser_link_init();
     wdt_feed();
+    scpi_init();
     keypad_init();
     usb_cdc_init();
 
@@ -214,7 +142,7 @@ int main(void) {
         handle_local_ui();
 
         if (usb_cdc_poll_line(s_cmd_line, sizeof(s_cmd_line)) > 0) {
-            dispatch_cmd(s_cmd_line);
+            scpi_process_line(s_cmd_line);
         }
 
         if ((uint32_t)(now - last_lcd) >= 100U) {
@@ -223,7 +151,6 @@ int main(void) {
             refresh_display(1);
         }
 
-        // Clear boot-fail counter once superloop runs stably for 1 second
         if (!boot_confirmed && now >= 1000U) {
             LPC_RTC->GPREG[0] = BOOT_MAGIC_NONE;
             LPC_RTC->GPREG[1] = 0;

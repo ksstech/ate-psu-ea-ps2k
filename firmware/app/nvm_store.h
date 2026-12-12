@@ -1,0 +1,39 @@
+#ifndef APP_NVM_STORE_H_
+#define APP_NVM_STORE_H_
+
+#include <stdbool.h>
+#include <stdint.h>
+
+// User calibration overlay (used in Stage 3.4; reserved here for stable NVM layout)
+typedef struct {
+    uint32_t gain;
+    int32_t  offset;
+} nvm_cal_pair_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t seq;
+    uint16_t version;
+    uint16_t flags;
+    uint16_t v_set_raw[2];
+    uint16_t i_set_raw[2];
+    uint16_t ovp_raw[2];
+    uint16_t ocp_raw[2];
+    uint8_t  tracking;
+    uint8_t  cal_mask[2];     // bit 0..3: Vset, Iset, Vact, Iact user cal active
+    uint8_t  rsv0;
+    nvm_cal_pair_t cal[2][4]; // 64 bytes (2 ch x 4 pairs)
+    uint8_t  pad[256 - 96 - 4];
+    uint32_t crc32;
+} nvm_record_t;
+
+_Static_assert(sizeof(nvm_record_t) == 256, "nvm_record_t must be 256 B (1 IAP page)");
+
+extern nvm_record_t g_nvm;
+extern uint32_t     g_nvm_slot;
+
+void nvm_init(void);
+bool nvm_save(void);
+void nvm_load_defaults(nvm_record_t *rec);
+
+#endif

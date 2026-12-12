@@ -2,6 +2,21 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.9 - 2026-12-12 (Stage 3.2 native SCPI-99 engine, Sector 15 NVM & closed-loop Keysight 34465A HIL)
+
+- **Native SCPI-99 / IEEE 488.2 Engine (`firmware/app/scpi.{h,c}`):**
+  - Implemented case-insensitive, semicolon-chainable SCPI parser directly over USB CDC (`21,312 / 36,864` B, `15,552` B free, zero compiler warnings): `*IDN?`, `*RST`, `*CLS`, `*ESR?`, `*STB?`, `*OPC`/`*OPC?`, `*SAV`/`*RCL`, `SYST:ERR?` (8-deep queue), `SYST:VERS?`, `SYST:REM`/`LOC`/`RWL`, `SYST:NVM:SAVE`/`INFO?`, `SYST:FWUP:ENTER`, `SYST:REBOOT`, `INST:NSEL`/`SEL`, `OUTP`, `OUTP:TRAC`, `OUTP:PROT:CLE`, `VOLT`, `CURR`, `VOLT:PROT`, `CURR:PROT`, `MEAS:VOLT?`/`CURR?`/`POW?`, `STAT:QUES:COND?`, `DIAG:STATE?`, `DIAG:LCD?`.
+- **Wear-Leveled Sector 15 NVM (`firmware/app/nvm_store.{h,c}`):**
+  - Implemented 16-slot × 256 B CRC-32 wear-leveled storage in blank Sector 15 (`0xF000..0xFFFF`) for user settings and Stage 3.4 per-channel calibration overlays while keeping `FLASH_CAL` (`0xE000`) strictly read-only.
+- **Automated Closed-Loop Bench HIL Suite (`tools/hil_test.py`) — 6/6 Checks Passed Live:**
+  - Verified IEEE 488.2, 6 negative SCPI checks (`-100`/`-222`), channel select, semicolon chaining, and Tracking.
+  - Captured 6.5-digit Keysight `34465A` (`192.168.1.51:5025`) baseline on CH1 with stock `V4.06` riser (`0..42 V`): `Max |Set Err| = 55.47 mV` (`+55.5 mV` at `1 V` to `-32.0 mV` at `42 V`), `Max |Meas Err| = 87.47 mV` (`-87.5 mV` at `1 V` to `+71.0 mV` at `42 V`), and confirmed exact half-up LCD rounding.
+  - Verified live `5.0 V` hardware OVP trip (`STAT:QUES:COND? = 0x010`, output cut off) and clean alarm clear.
+  - Verified Sector 15 NVM `*SAV 0` (`slot=0 seq=1 crc=0xA80D2083`) persistence across a full Shelly cold power-cycle (`192.168.1.61` `switch:3`) and `*RCL 0`.
+- **Files Added / Updated:**
+  - `firmware/app/nvm_store.{h,c}`, `firmware/app/scpi.{h,c}`, `firmware/app/main.c`, `firmware/CMakeLists.txt`
+  - `tools/hil_test.py`
+
 ## 0.0.8 - 2026-12-12 (Stage 3.1 bare-metal front-panel core & stock V4.06 riser bridge)
 
 - **Stage 3.1 Bare-Metal Front-Panel Firmware (`firmware/app/` -> `ps2342_open.bin`):**
