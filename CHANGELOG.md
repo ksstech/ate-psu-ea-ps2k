@@ -2,6 +2,24 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.6 - 2026-12-12 (Stage 1 live hardware capture & Stage 2 full bootloader + riser analysis)
+
+- **Stage 1 Live Hardware Capture & Rollback Verification:**
+  - Booted `build/dumper/dumper.bin` on `EA-PS 2342-06B` (`COM9`, `14 s` capture) and archived all remaining Flash regions of all three MCUs into gitignored `backups/` with per-line CRC-16 and SHA-256 verification (`backups/stage1_manifest.txt`).
+  - Confirmed front MCU `LPC1752` (`PID=0x25001121`, `64 KB` Flash, `NO CRP` `0xF10A0B03`, Boot ROM `4.2`), confirmed Sectors 11–13 (`0xB000..0xDFFF`, `12 KB`) and Sector 15 (`0xF000..0xFFFF`, `4 KB`) are 100% blank (`0xFF`), and archived `8 KB` bootloader + `4 KB` `FLASH_CAL` (`288` B used).
+  - Confirmed both risers are `LPC1315` (`PID=0x3A010523`, Boot ROM `5.2`), **both `NO CRP` (`0x02FC = 0xFFFFFFFF`)**, and **100% byte-for-byte identical** (`32,768` B, SHA-256 `3C435AFB...4E0D01E8`), while archiving live per-channel EEPROM objects (`0x00..0x16`) for CH1 and CH2.
+  - Restored stock `V3.02 05.12.12` via `PS2000T` and verified live USB enumeration (`COM8`, `2818700657`) and EA binary `OBJ 0x00`/`0x09`/`0x47` replies on CH1 & CH2.
+- **Stage 2 In-Depth Disassembly & Comparison Against Initial Research (`docs/stage2-bootloader-and-riser-analysis.md`):**
+  - **Front Bootloader (`0x0000..0x1FFF`, `7,776` B used):** Proved `0x13DE..0x13F2` sets `SCB->VTOR = 0x2000` and jumps directly to `0x2001` (`bx r0`) without loading MSP or `*(0x2004)`; proved `USER_START_SECTOR=2`..`USER_END_SECTOR=10` (`36 KB`) is hardcoded at `0x136E`, `0x1432`/`0x143C`, and `0x1540`; proved `P0.8==0 && P0.0==0` (`0x1418`) runs unconditionally before app boot; decoded all `288` B of `FLASH_CAL` (`0xE000..0xE11F`).
+  - **Riser `V4.06 12.12.2014` (`10,980 / 32,768` B used, `21,788` B free):** Decompressed ARMCC LZ77 `.data`, mapped all 23 objects (`0x27DC`), full `LPC1315` pinout (`0x19DC`), and 4-block EEPROM layout (`0x00`, `0x01`, `0x26`, `0x6E`, 10 s wear-debounce).
+  - **Key Surprises vs Phase 0–2 Research & `UnifiedEngineering`:**
+    - `PIO0_13` (`CT32B1_MAT0`, marked `"unknown/unused"` and left at 0% in `UE`) is actively driven by a piecewise-linear thermal PWM curve (`0x1C50`) from NTC `AD7` — a critical thermal safety gap in `UE` that custom riser FW must preserve.
+    - Stock `V4.06` runs all 4 PWMs at **10-bit (`35.16 kHz`)** while its factory `OBJ 0C`/`0D` calibration coefficients are **native 14-bit (`0..16383`)**, throwing away 4 bits of DAC precision (`<< 2` then `>> 6`).
+    - Stock `V4.06` implements full OVP (including output-OFF back-fed overvoltage), OCP, 500-cycle debounced OPP (`120 W`), hysteresis OTP (`< 0x3300` / `> 0x3A00`), alarm-ack gating, `1%` CC/CV hysteresis, and `V_set==0` output-disable — most of which are missing in `UE`.
+    - Mathematically proved the exact CH2 `22.4 mA -> 0.0000 A`, `-16 mA`, and `+102 mV` bench errors from `0x0A6C` (12-bit ADC) -> `0x190E` (3-sample median) -> `0x18E8` (15-bit IIR) -> `0x13A4` (`((acc * gain) >> 16) + offset`, zero-clamped at `0x13B8`) using our captured CH1/CH2 `OBJ 10`/`11` coefficients (`CH2 OBJ 11 offset = -1089`).
+- **Files Added:**
+  - `docs/stage2-bootloader-and-riser-analysis.md`: full Stage 2 disassembly report and comparison against initial research.
+
 ## 0.0.5 - 2026-12-12 (Stage 1 read-only diagnostic & backup dumper firmware + host tool)
 
 - **Stage 1 Read-Only Dumper Firmware (`firmware/dumper/`):**
