@@ -1,0 +1,3 @@
+[submodule "reference/EA-PS2000B-open-firmware"]
+	path = reference/EA-PS2000B-open-firmware
+	url = https://github.com/UnifiedEngineering/EA-PS2000B-open-firmware.git

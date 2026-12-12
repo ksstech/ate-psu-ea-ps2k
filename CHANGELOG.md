@@ -2,6 +2,21 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.1 - 2026-12-12 (Phase 0 hardware, bootloader, isolation & reference audit)
+
+- **Bootloader & Stock Backup (`PS2000T`):**
+  - Verified `Ch1 Preset` + `Ch1 On/Off` at power-on enters the `PS2000T` USB MSC bootloader (`VID_232E&PID_1012`, SCSI `PS 8000 PB REV_1.02`, FAT volume `36,864` bytes / `0x9000`).
+  - Backed up stock `firmware.bin` to `backups/ps2342-06b_v3.02_stock.bin` (gitignored); verified SHA-256 `0DAEEC014DDD746D090F0ABEF60111E19570B40413E7685839924AF78DD3D699` and clean normal-mode boot after power-cycling.
+  - Confirmed unencrypted ARM Cortex-M3 Thumb-2 image for NXP `LPC1752` (`Initial_MSP = 0x10001898`, `Reset_Handler = 0x000021A1` → `0x00002000` app link base, exact 33-IRQ `LPC175x` table with `TIMER0/1`, `UART0/1`, `EINT3`, `USB`, and `34,304` of `36,864` bytes used).
+  - Identified a critical flash-size constraint on this Dec 2012 bootloader (`36 KB` / `0x9000` MSC window vs `48 KB` / `0xC000` in upstream `UnifiedEngineering`).
+- **Galvanic Isolation Verified:**
+  - Powered-off DMM continuity checks confirmed `EA USB GND/shell` is open circuit to `Out1-`, `Out2-`, `Out3-`, and `PE`.
+- **Reference Firmware Submodule:**
+  - Added `UnifiedEngineering/EA-PS2000B-open-firmware` (`4b29e41`) as a git submodule at `reference/EA-PS2000B-open-firmware` and audited targets, memory maps, GPIO pinout (noting a `PORT1_DIR` macro typo in upstream `gpiomap.h`), UART `500 kbps` riser protocol, ISP RAM-boot loader, and riser EEPROM calibration layout (`pc obj 0x50..0x58` lead for Phase 1).
+- **Files Added:**
+  - `docs/phase0-hardware-verification.md`: Gate 0 hardware, bootloader, isolation, and submodule audit report.
+  - `.gitmodules` & `reference/EA-PS2000B-open-firmware`: upstream reference submodule.
+
 ## 0.0.0 - 2026-12-12 (Repository bootstrap, EA-PS 2000 B firmware research & RE kickoff prompt)
 
 - **Origin / Motivation:**
