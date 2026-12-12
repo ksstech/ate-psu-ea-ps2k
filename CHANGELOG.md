@@ -2,6 +2,21 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.3 - 2026-12-12 (MCU Flash audit, V3.06 search, open-firmware audit & Phase 2 architecture options)
+
+- **MCU & Flash Capacity Verification:**
+  - Confirmed front-panel MCU is NXP `LPC1752FBD80` (`64 KB` Flash, `16 KB` SRAM) from `front-mcu.jpg` silkscreen and `V3.02` vector/IAP/`FLASH_CAL` layout (`0x0000..0x1FFF` 8 KB bootloader, `0x2000..0xAFFF` 36 KB `REV_1.02` MSC window, `0xB000..0xDFFF` 12 KB unexposed Flash usable via IAP, `0xE000..0xEFFF` 4 KB `FLASH_CAL`, `0xF000..0xFFFF` 4 KB top sector).
+- **Exhaustive `V3.06` Search:**
+  - Audited GitHub (13 EA-PS2000B repos, `UnifiedEngineering` issues/forks — sole fork has 0 extra commits), Wayback Machine (`elektroautomatik.de` 2014/2018, `elektroautomatik.com` 2020), Tektronix/EA portals, EEVblog, Mikrocontroller.net, Elektrotanya, and Internet Archive. Confirmed no public Gen 1 blue-LCD `V3.06` binary exists (`firmware_updates.upd` is WinZip AES-256 encrypted and predates Dec 2018 `V3.06`), and `V3.06` still lacks SCPI/calibration and retains stock UX/truncation bugs.
+- **Open-Firmware Source Audit & Measured Size Benchmarks:**
+  - Audited all files in `reference/EA-PS2000B-open-firmware` (`4b29e41`); cross-verified EA's `PS2000T` bootloader jump-to-`0x2000` vector-table quirk against stock `V3.02` (`0x2000..0x20C3` harmless Thumb slide) and catalogued 9 upstream bugs/gaps (including `PORT1_DIR` parenthesis bug, missing `DISP_STATUS` `break`, unimplemented OVP/OCP/EEPROM, infinite ISP wait loops, and `10 KB` FreeRTOS heap).
+  - Test-compiled `ps2k-riser` and `ps2k-front` with `arm-none-eabi-gcc 14.2.1 -Os`: measured `ps2k-riser.bin = 2,876 B` (`3,048 / 7,392 B` riser SRAM) and `ps2k-front.bin = 23,084 B` (`13,780 B` free inside `36 KB` `PS2000T` window; ~`20 KB` free Flash & ~`11.8 KB` free SRAM without FreeRTOS).
+- **Phase 2 Architecture Report:**
+  - Compared Options A1, A2 (bare-metal front + RAM-booted riser), B, and C (staged rollout); recommended Option A2 with Option C staged bring-up and CRC32 wear-leveled user storage in LPC1752 Sectors 11–13.
+- **Files Added:**
+  - `docs/phase1b-mcu-v306-and-openfw-audit.md`: MCU capacity, `V3.06` search log, full `UnifiedEngineering` source audit, and compiled size benchmarks.
+  - `docs/phase2-architecture-options.md`: Phase 2 Architecture Decision Gate report and open questions.
+
 ## 0.0.2 - 2026-12-12 (Phase 1 static analysis of stock V3.02 & open-firmware gap audit)
 
 - **Toolchain Installed:**
