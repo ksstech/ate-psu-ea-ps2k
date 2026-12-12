@@ -114,8 +114,8 @@ int main(void) {
 
     StopWatch_Init();
     display_init();
-    display_show_text(0, "OPEn 3-2", 0);
-    display_show_text(1, "SCPI    ", 0);
+    display_show_text(0, "OPEn 3-3", 0);
+    display_show_text(1, "rISEr   ", 0);
 
     wdt_arm_4s();
     nvm_init();
@@ -151,7 +151,7 @@ int main(void) {
             refresh_display(1);
         }
 
-        if (!boot_confirmed && now >= 1000U) {
+        if (!boot_confirmed && now >= 2000U) {
             LPC_RTC->GPREG[0] = BOOT_MAGIC_NONE;
             LPC_RTC->GPREG[1] = 0;
             boot_confirmed = true;

@@ -9,7 +9,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR "0.2.0-s3.2"
+#define FW_VERSION_STR "0.3.0-s3.3"
 #define FWUP_TOKEN     "A55A1234"
 
 bool g_rwl = false;
@@ -442,6 +442,40 @@ static void exec_one(char *cmd) {
         display_get_snapshot(1, txt, &fl);
         usb_cdc_puts("LCD2: \""); usb_cdc_puts(txt); usb_cdc_puts("\" fl=0x"); usb_cdc_put_hex16(fl); usb_cdc_puts("\r\n");
         usb_cdc_puts("OK\r\n");
+        return;
+    }
+    if (ieq(cmd, "DIAG:RISER?")) {
+        for (uint8_t ch = 0; ch < 2; ch++) {
+            const psu_ch_t *c = &g_ch[ch];
+            usb_cdc_puts(ch == 0 ? "CH1: fw=" : "CH2: fw=");
+            usb_cdc_put_u32(c->riser_fw);
+            usb_cdc_puts(" ram="); usb_cdc_put_u32(c->ram_booted ? 1 : 0);
+            usb_cdc_puts(" err="); usb_cdc_put_u32(c->isp_err);
+            riser_telem_t t;
+            if (riser_get_telemetry(ch, &t)) {
+                usb_cdc_puts(" pwm=");   usb_cdc_put_u32(t.pwm_bits);
+                usb_cdc_puts(" vos16="); usb_cdc_put_u32(t.v_os16);
+                usb_cdc_puts(" ios16="); usb_cdc_put_u32(t.i_os16);
+                usb_cdc_puts(" isgn=");
+                if (t.i_signed < 0) { usb_cdc_puts("-"); usb_cdc_put_u32((uint32_t)(-t.i_signed)); }
+                else                { usb_cdc_put_u32((uint32_t)t.i_signed); }
+                usb_cdc_puts(" temp=");  usb_cdc_put_u32(t.temp_cal);
+                usb_cdc_puts(" tpwm=");  usb_cdc_put_u32(t.therm_pwm);
+            }
+            usb_cdc_puts("\r\n");
+        }
+        usb_cdc_puts("OK\r\n");
+        return;
+    }
+    if (ieq(cmd, "DIAG:RISER:PWM")) {
+        int32_t bits = 0;
+        if (!parse_milli(arg, &bits)) { err_push(-100); return; }
+        bits /= 1000;
+        if ((bits != 10 && bits != 12 && bits != 13 && bits != 14) || g_ch[s_sel_ch].riser_fw < 500U) {
+            err_push(-222);
+            return;
+        }
+        if (!riser_set_u16_obj(s_sel_ch, 0x1A, (uint16_t)bits)) err_push(-300);
         return;
     }
 

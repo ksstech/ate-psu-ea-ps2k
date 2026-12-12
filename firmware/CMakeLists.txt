@@ -148,6 +148,7 @@ add_custom_command(TARGET updater_installer.elf POST_BUILD
 )
 
 # Stage 3.1+: Open Front-Panel Firmware (bare-metal, <= 36 KB)
+set(RISER_BIN "${CMAKE_SOURCE_DIR}/../build/riser/riser_open.bin")
 add_executable(ps2342_open.elf
     app/startup_app.c
     dumper/sysinit.c
@@ -156,9 +157,15 @@ add_executable(ps2342_open.elf
     app/display.c
     app/keypad.c
     app/nvm_store.c
+    app/riser_blob.S
+    app/riser_isp_boot.c
     app/riser_link.c
     app/scpi.c
     app/main.c
+)
+set_source_files_properties(app/riser_blob.S PROPERTIES
+    OBJECT_DEPENDS "${RISER_BIN}"
+    COMPILE_DEFINITIONS "RISER_BIN_PATH=\"${RISER_BIN}\""
 )
 target_include_directories(ps2342_open.elf PRIVATE
     common

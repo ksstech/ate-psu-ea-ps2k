@@ -1,0 +1,539 @@
+#include "chip.h"
+#include "ee.h"
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+const uint32_t OscRateIn = 12000000;
+const uint32_t ExtRateIn = 0;
+
+#define RISER_OPEN_FW_VER 501U   // 0x01F5 = OpenRiser v5.01 (distinguishable from stock 406)
+
+// Status bits (exact match with stock V4.06 0x17 frame)
+#define RSTAT_OUT_ON      (1U << 0)
+#define RSTAT_CC          (1U << 2)
+#define RSTAT_OVP         (1U << 4)
+#define RSTAT_OCP         (1U << 5)
+#define RSTAT_OPP         (1U << 6)
+#define RSTAT_OT          (1U << 7)
+#define RSTAT_ALARM_MASK  (RSTAT_OVP | RSTAT_OCP | RSTAT_OPP | RSTAT_OT)
+
+// Stock V4.06 verified OTP hysteresis thresholds (AD7 NTC, lower = hotter)
+#define OTP_TRIP_THRES    0x3300U // 13,056
+#define OTP_CLEAR_THRES   0x3A00U // 14,848
+#define OPP_DEBOUNCE_MS   500U
+#define COMM_TIMEOUT_MS   1500U
+
+static ee_id       s_id;
+static ee_cal      s_cal;
+static ee_cal      s_factory_cal;
+static ee_setpoint s_sp;
+
+static volatile uint32_t s_ms         = 0;
+static volatile uint32_t s_last_rx_ms = 0;
+static volatile bool     s_comm_seen  = false;
+static volatile bool     s_out_req    = false;
+static volatile bool     s_ack_req    = false;
+static volatile uint16_t s_v_set      = 0;
+static volatile uint16_t s_i_set      = 0;
+static volatile uint16_t s_ovp        = 28160;
+static volatile uint16_t s_ocp        = 28160;
+static volatile uint8_t  s_pwm_bits   = 14; // 14-bit = 4.39 kHz, 2.95 mV LSB (selectable 10/12/13/14 via OBJ 0x1A)
+static volatile bool     s_pwm_reconf = false;
+
+static volatile uint8_t  s_status     = 0;
+static volatile uint16_t s_v_act      = 0;
+static volatile uint16_t s_i_act      = 0;
+static volatile int32_t  s_i_signed   = 0;
+static volatile uint16_t s_temp_cal   = 20000;
+static volatile uint16_t s_therm_pwm  = 0;
+static volatile uint16_t s_adc_os16[8]; // 16-bit oversampled ADC per channel (0..65520)
+
+// 3-sample median history + 16-bit fixed-point IIR state per ADC channel
+static uint16_t s_med_hist[8][3];
+static uint32_t s_iir_acc[8];
+static bool     s_iir_init[8];
+static uint16_t s_opp_cnt = 0;
+static bool     s_ot_latched = false;
+static bool     s_cc_mode = false;
+
+static uint8_t  s_rxbuf[20];
+static uint8_t  s_rxlen = 0;
+
+void SystemInit(void) {
+    // LPC1315 riser uses internal 12 MHz IRC x 6 = 72 MHz (no external XTAL)
+    Chip_SetupIrcClocking();
+}
+
+static inline void output_hw_enable(bool on) {
+    // PIO0_17 active-LOW enable (HIGH = output disabled, verified in V4.06 0x1F64)
+    LPC_GPIO_PORT->B[0][17] = on ? 0 : 1;
+}
+
+static uint8_t sum8(const uint8_t *b, uint32_t n) {
+    uint32_t s = 0;
+    for (uint32_t i = 0; i < n; i++) s += b[i];
+    return (uint8_t)s;
+}
+
+static uint32_t iap_ee_read_ro(uint32_t eeaddr, void *dst, uint32_t len) {
+    EEPROM_READ_COMMAND_T cmd = {
+        .cmd = FLASH_EEPROM_READ,
+        .eepromAddr = eeaddr,
+        .ramAddr = (uint32_t)dst,
+        .byteNum = len,
+        .cclk = 72000
+    };
+    EEPROM_READ_OUTPUT_T out;
+    __disable_irq();
+    Chip_EEPROM_Read(&cmd, &out);
+    __enable_irq();
+    return out.status;
+}
+
+// Native 14-bit PWM calibration (matches stock V4.06 0x13A4)
+static uint32_t cal_pwm14(cal_t id, uint32_t setpt) {
+    if (setpt == 0) return 0;
+    uint32_t scaled = (uint32_t)(((uint64_t)setpt * (uint64_t)s_cal.cal[id].gain + 0x8000ULL) >> 16);
+    int32_t res = (int32_t)scaled + s_cal.cal[id].offset;
+    if (res < 0) return 0;
+    if (res > 16383) return 16383;
+    return (uint32_t)res;
+}
+
+// Calibrated ADC conversion from 16-bit oversampled reading (exact scale match to stock V4.06 15-bit acc >> 16)
+static int32_t cal_adc_signed(cal_t id, uint16_t os16) {
+    uint32_t scaled = (uint32_t)(((uint64_t)os16 * (uint64_t)s_cal.cal[id].gain + 0x10000ULL) >> 17);
+    return (int32_t)scaled + s_cal.cal[id].offset;
+}
+
+static void pwm_write_channel(LPC_TIMER_T *tmr, uint8_t mat, uint32_t duty14) {
+    uint8_t bits = s_pwm_bits;
+    uint32_t max_val = (1UL << bits) - 1UL;
+    uint32_t shift   = 14U - bits;
+    uint32_t d       = (shift > 0) ? ((duty14 + (1UL << (shift - 1U))) >> shift) : duty14;
+    if (d > max_val) d = max_val;
+    // Inverted PWM duty (MRx = max_val - d)
+    Chip_TIMER_SetMatch(tmr, mat, (int32_t)(max_val - d));
+}
+
+static void pwm_configure_timers(uint8_t bits) {
+    if (bits != 10 && bits != 12 && bits != 13 && bits != 14) bits = 12;
+    s_pwm_bits = bits;
+    uint32_t period = (1UL << bits) - 1UL;
+    // PR=1 for 10-bit (35.16 kHz exact match to stock V4.06); PR=0 for 12/13/14-bit (17.58/8.79/4.39 kHz)
+    uint32_t prescale = (bits == 10) ? 1UL : 0UL;
+
+    LPC_TIMER_T *tmrs[3] = { LPC_TIMER16_0, LPC_TIMER16_1, LPC_TIMER32_1 };
+    for (int i = 0; i < 3; i++) {
+        Chip_TIMER_Init(tmrs[i]);
+        Chip_TIMER_Reset(tmrs[i]);
+        Chip_TIMER_PrescaleSet(tmrs[i], prescale);
+        Chip_TIMER_SetMatch(tmrs[i], 0, (int32_t)period);
+        Chip_TIMER_SetMatch(tmrs[i], 1, (int32_t)period);
+        Chip_TIMER_SetMatch(tmrs[i], 3, (int32_t)period);
+        Chip_TIMER_ResetOnMatchEnable(tmrs[i], 3);
+        tmrs[i]->PWMC = (1U << 0) | (1U << 1);
+        Chip_TIMER_Enable(tmrs[i]);
+    }
+    // Aux PWM3 (PIO0_8, CT16B0_MAT0): stock V4.06 drives constant 25600 via OBJ 0F
+    pwm_write_channel(LPC_TIMER16_0, 0, cal_pwm14(CAL_UNK2_SET, 25600U));
+}
+
+static void pwm_update_all(void) {
+    pwm_write_channel(LPC_TIMER32_1, 1, cal_pwm14(CAL_VOLT_SET, s_v_set));
+    pwm_write_channel(LPC_TIMER16_1, 0, cal_pwm14(CAL_CURR_SET, s_i_set));
+    pwm_write_channel(LPC_TIMER32_1, 0, cal_pwm14(CAL_UNK1_SET, s_therm_pwm));
+}
+
+// 1 ms SysTick: heartbeat on PIO0_1 (exact match to stock V4.06 0x050C) + millisecond clock
+void SysTick_Handler(void) {
+    s_ms++;
+    LPC_GPIO_PORT->B[0][1] = (uint8_t)(s_ms & 1U);
+}
+
+static uint16_t median3(uint16_t a, uint16_t b, uint16_t c) {
+    if (a > b) { uint16_t t = a; a = b; b = t; }
+    if (b > c) { uint16_t t = b; b = c; c = t; }
+    if (a > b) { uint16_t t = a; a = b; b = t; }
+    return b;
+}
+
+static uint16_t adc_sample_oversampled16(uint8_t ch) {
+    // Select channel & wait ~100 cycles for high-Z op-amp MUX settling (matches stock V4.06 0x1978)
+    uint32_t cr_base = (LPC_ADC->CR & 0x0000FF00UL) | ADC_CR_CH_SEL(ch);
+    LPC_ADC->CR = cr_base;
+    for (volatile uint32_t d = 0; d < 40U; d++) {}
+
+    // 32 polled 12-bit conversions @ 1.0 MHz (sum max 32*4095 = 131,040 -> >> 1 = 0..65,520)
+    uint32_t sum = 0;
+    for (uint32_t i = 0; i < 32U; i++) {
+        LPC_ADC->CR = cr_base | ADC_CR_START_NOW;
+        uint32_t dr;
+        uint32_t guard = 5000U;
+        do {
+            dr = LPC_ADC->DR[ch];
+        } while (!ADC_DR_DONE(dr) && --guard);
+        sum += ADC_DR_RESULT(dr);
+    }
+    LPC_ADC->CR = cr_base;
+    uint16_t raw16 = (uint16_t)((sum + 1U) >> 1);
+
+    // 3-sample median + shift-4 IIR smoothing
+    s_med_hist[ch][2] = s_med_hist[ch][1];
+    s_med_hist[ch][1] = s_med_hist[ch][0];
+    s_med_hist[ch][0] = raw16;
+    if (!s_iir_init[ch]) {
+        s_med_hist[ch][1] = raw16;
+        s_med_hist[ch][2] = raw16;
+        s_iir_acc[ch]     = (uint32_t)raw16 << 4;
+        s_iir_init[ch]    = true;
+    }
+    uint16_t med = median3(s_med_hist[ch][0], s_med_hist[ch][1], s_med_hist[ch][2]);
+    int32_t diff = ((int32_t)med << 4) - (int32_t)s_iir_acc[ch];
+    s_iir_acc[ch] = (uint32_t)((int32_t)s_iir_acc[ch] + (diff >> 4));
+    return (uint16_t)((s_iir_acc[ch] + 8U) >> 4);
+}
+
+static void uart_send_buf(const uint8_t *buf, uint32_t len) {
+    for (uint32_t i = 0; i < len; i++) {
+        while (!(LPC_USART->LSR & UART_LSR_THRE)) {}
+        LPC_USART->THR = buf[i];
+    }
+}
+
+static void handle_frame(void) {
+    uint8_t hdr = s_rxbuf[0];
+    uint8_t len = hdr & 0x0FU;
+
+    if ((hdr & 0xF0U) == 0x10U && len == 6U) {
+        s_last_rx_ms = s_ms;
+        s_comm_seen  = true;
+        uint8_t ctrl = s_rxbuf[1];
+        uint16_t nv  = (uint16_t)((s_rxbuf[2] << 8) | s_rxbuf[3]);
+        uint16_t ni  = (uint16_t)((s_rxbuf[4] << 8) | s_rxbuf[5]);
+        if (nv > 25600U) nv = 25600U;
+        if (ni > 25600U) ni = 25600U;
+
+        s_v_set = nv;
+        s_i_set = ni;
+        if (ctrl & 0x02U) s_ack_req = true;
+        s_out_req = (ctrl & 0x01U) != 0;
+
+        uint8_t resp[8] = {
+            0x17,
+            s_status,
+            (uint8_t)(s_v_act >> 8), (uint8_t)(s_v_act & 0xFF),
+            (uint8_t)(s_i_act >> 8), (uint8_t)(s_i_act & 0xFF),
+            0x00,
+            0x00
+        };
+        resp[7] = sum8(resp, 7);
+        uart_send_buf(resp, 8);
+        return;
+    }
+
+    if ((hdr & 0xF0U) == 0x80U) {
+        uint8_t obj = s_rxbuf[1];
+        uint8_t resp[20];
+        uint32_t rlen = 2;
+        resp[1] = obj;
+
+        if (len == 2U) { // GET
+            switch (obj) {
+            case 0x00:
+                memcpy(&resp[rlen], s_id.model_name, 13);
+                rlen += 13;
+                break;
+            case 0x01:
+                resp[rlen++] = (uint8_t)(RISER_OPEN_FW_VER >> 8);
+                resp[rlen++] = (uint8_t)(RISER_OPEN_FW_VER & 0xFF);
+                break;
+            case 0x02:
+                resp[rlen++] = (uint8_t)(s_id.revision_maybe >> 8);
+                resp[rlen++] = (uint8_t)(s_id.revision_maybe & 0xFF);
+                break;
+            case 0x03:
+                resp[rlen++] = (uint8_t)(s_ovp >> 8);
+                resp[rlen++] = (uint8_t)(s_ovp & 0xFF);
+                break;
+            case 0x04:
+                resp[rlen++] = (uint8_t)(s_ocp >> 8);
+                resp[rlen++] = (uint8_t)(s_ocp & 0xFF);
+                break;
+            case 0x05:
+                resp[rlen++] = s_status;
+                break;
+            case 0x09:
+                resp[rlen++] = (uint8_t)(s_v_set >> 8);
+                resp[rlen++] = (uint8_t)(s_v_set & 0xFF);
+                break;
+            case 0x0A:
+                resp[rlen++] = (uint8_t)(s_i_set >> 8);
+                resp[rlen++] = (uint8_t)(s_i_set & 0xFF);
+                break;
+            case 0x0C: case 0x0D: case 0x0E: case 0x0F:
+            case 0x10: case 0x11: case 0x12: case 0x13: {
+                uint8_t idx = (uint8_t)(obj - 0x0CU);
+                uint32_t g = s_cal.cal[idx].gain;
+                uint32_t o = (uint32_t)s_cal.cal[idx].offset;
+                resp[rlen++] = (uint8_t)(g >> 24); resp[rlen++] = (uint8_t)(g >> 16);
+                resp[rlen++] = (uint8_t)(g >> 8);  resp[rlen++] = (uint8_t)(g);
+                resp[rlen++] = (uint8_t)(o >> 24); resp[rlen++] = (uint8_t)(o >> 16);
+                resp[rlen++] = (uint8_t)(o >> 8);  resp[rlen++] = (uint8_t)(o);
+                break;
+            }
+            case 0x15:
+                resp[rlen++] = (uint8_t)(s_id.max_out_power >> 8);
+                resp[rlen++] = (uint8_t)(s_id.max_out_power & 0xFF);
+                break;
+            case 0x18: // Raw 16-bit oversampled ADC [V_os16, I_os16]
+                resp[rlen++] = (uint8_t)(s_adc_os16[5] >> 8);
+                resp[rlen++] = (uint8_t)(s_adc_os16[5] & 0xFF);
+                resp[rlen++] = (uint8_t)(s_adc_os16[1] >> 8);
+                resp[rlen++] = (uint8_t)(s_adc_os16[1] & 0xFF);
+                break;
+            case 0x19: { // Signed unclamped I_act (int32 BE)
+                uint32_t u = (uint32_t)s_i_signed;
+                resp[rlen++] = (uint8_t)(u >> 24); resp[rlen++] = (uint8_t)(u >> 16);
+                resp[rlen++] = (uint8_t)(u >> 8);  resp[rlen++] = (uint8_t)(u);
+                break;
+            }
+            case 0x1A: // PWM resolution bits (10, 12, or 14)
+                resp[rlen++] = 0;
+                resp[rlen++] = s_pwm_bits;
+                break;
+            case 0x1B: // Thermal telemetry [temp_cal, thermal_pwm]
+                resp[rlen++] = (uint8_t)(s_temp_cal >> 8);
+                resp[rlen++] = (uint8_t)(s_temp_cal & 0xFF);
+                resp[rlen++] = (uint8_t)(s_therm_pwm >> 8);
+                resp[rlen++] = (uint8_t)(s_therm_pwm & 0xFF);
+                break;
+            default:
+                resp[rlen++] = 0; resp[rlen++] = 0;
+                break;
+            }
+        } else if (len == 4U) { // SET u16
+            uint16_t val = (uint16_t)((s_rxbuf[2] << 8) | s_rxbuf[3]);
+            if (obj == 0x03 && val <= 28160U) {
+                s_ovp = val;
+            } else if (obj == 0x04 && val <= 28160U) {
+                s_ocp = val;
+            } else if (obj == 0x1A && (val == 10U || val == 12U || val == 13U || val == 14U)) {
+                s_pwm_bits = (uint8_t)val;
+                s_pwm_reconf = true;
+            } else if (obj == 0x1C && val == 1U) {
+                s_cal = s_factory_cal;
+            }
+            resp[rlen++] = (uint8_t)(val >> 8);
+            resp[rlen++] = (uint8_t)(val & 0xFF);
+        } else if (len == 10U && obj >= 0x0CU && obj <= 0x13U) { // SET 8-byte RAM cal
+            uint8_t idx = (uint8_t)(obj - 0x0CU);
+            uint32_t g = ((uint32_t)s_rxbuf[2] << 24) | ((uint32_t)s_rxbuf[3] << 16) |
+                         ((uint32_t)s_rxbuf[4] << 8)  | ((uint32_t)s_rxbuf[5]);
+            int32_t  o = (int32_t)(((uint32_t)s_rxbuf[6] << 24) | ((uint32_t)s_rxbuf[7] << 16) |
+                                   ((uint32_t)s_rxbuf[8] << 8)  | ((uint32_t)s_rxbuf[9]));
+            // Sanity bounds to prevent wild DAC/ADC scaling
+            if (g >= 10000U && g <= 120000U && o >= -8000 && o <= 8000) {
+                s_cal.cal[idx].gain   = g;
+                s_cal.cal[idx].offset = o;
+            }
+            resp[rlen++] = 0;
+        }
+
+        resp[0] = (uint8_t)(0x80U | (rlen & 0x0FU));
+        resp[rlen] = sum8(resp, rlen);
+        uart_send_buf(resp, rlen + 1U);
+    }
+}
+
+void UART_IRQHandler(void) {
+    uint32_t iir = LPC_USART->IIR;
+    while (LPC_USART->LSR & UART_LSR_RDR) {
+        uint8_t b = (uint8_t)LPC_USART->RBR;
+        if (s_rxlen < sizeof(s_rxbuf)) s_rxbuf[s_rxlen++] = b;
+    }
+    if (s_rxlen >= 3U) {
+        uint8_t want = (uint8_t)((s_rxbuf[0] & 0x0FU) + 1U);
+        if (s_rxlen >= want) {
+            if (sum8(s_rxbuf, want - 1U) == s_rxbuf[want - 1U]) {
+                handle_frame();
+            }
+            s_rxlen = 0;
+        }
+    }
+    if (s_rxlen && ((iir & UART_IIR_INTID_MASK) == UART_IIR_INTID_CTI)) {
+        s_rxlen = 0;
+    }
+}
+
+static void eval_protections_and_control(uint32_t dt_ms) {
+    uint8_t st = s_status;
+    uint16_t v = s_v_act;
+    uint16_t i = s_i_act;
+    uint16_t p = (uint16_t)(((uint32_t)v * (uint32_t)i) >> 16);
+
+    // 1. OVP (active EVEN when output is OFF - exact match to stock V4.06 0x18B8)
+    if (v >= s_ovp) {
+        st |= RSTAT_OVP;
+        s_out_req = false;
+    }
+    // 2. OCP (when output ON)
+    if ((st & RSTAT_OUT_ON) && i >= s_ocp) {
+        st |= RSTAT_OCP;
+        s_out_req = false;
+    }
+    // 3. OPP (500 ms debounce against EEPROM max_out_power)
+    uint16_t pmax = s_id.max_out_power ? s_id.max_out_power : 4762U;
+    if (p > pmax) {
+        if (s_opp_cnt < OPP_DEBOUNCE_MS) s_opp_cnt = (uint16_t)(s_opp_cnt + dt_ms);
+        if (s_opp_cnt >= OPP_DEBOUNCE_MS) {
+            st |= RSTAT_OPP;
+            s_out_req = false;
+        }
+    } else {
+        s_opp_cnt = 0;
+    }
+    // 4. OTP with exact stock V4.06 hysteresis (< 0x3300 trip, > 0x3A00 clear)
+    if (s_ot_latched) {
+        if (s_temp_cal > OTP_CLEAR_THRES) {
+            s_ot_latched = false;
+            st &= (uint8_t)~RSTAT_OT;
+        } else {
+            st |= RSTAT_OT;
+        }
+    } else if (s_temp_cal != 0 && s_temp_cal < OTP_TRIP_THRES) {
+        s_ot_latched = true;
+        st |= RSTAT_OT;
+        s_out_req = false;
+    }
+
+    // 5. Thermal PWM curve on PIO0_13 (exact stock V4.06 0x1C50)
+    int32_t t_pwm = 2 * (25600 - (int32_t)s_temp_cal);
+    if (t_pwm < 0) t_pwm = 0;
+    if (s_temp_cal < 16384U) {
+        t_pwm += 20 * (16384 - (int32_t)s_temp_cal);
+    }
+    if (t_pwm > 45056) t_pwm = 45056;
+    s_therm_pwm = (uint16_t)t_pwm;
+
+    // 6. Alarm-clear live gate (exact stock V4.06 0x1BF8)
+    if (s_ack_req) {
+        s_ack_req = false;
+        if (p <= pmax && v < s_ovp && i < s_ocp && !s_ot_latched) {
+            st &= (uint8_t)~RSTAT_ALARM_MASK;
+        }
+    }
+
+    // 7. Comms watchdog (fail-safe OFF if front stops polling > 1.5s)
+    bool comm_alive = s_comm_seen && ((uint32_t)(s_ms - s_last_rx_ms) < COMM_TIMEOUT_MS);
+    bool want_on    = s_out_req && comm_alive && ((st & RSTAT_ALARM_MASK) == 0);
+    // Hardware zero-volt gate (exact stock V4.06 0x1F4E: PIO0_17 disabled if V_set == 0)
+    output_hw_enable(want_on && (s_v_set > 0));
+    if (want_on) st |= RSTAT_OUT_ON;
+    else         st &= (uint8_t)~RSTAT_OUT_ON;
+
+    // 8. CC/CV hysteresis (1% = 256-count deadband, exact stock V4.06 0x13BC)
+    if (want_on) {
+        int32_t dv = (int32_t)s_v_set - (int32_t)v;
+        int32_t di = (int32_t)s_i_set - (int32_t)i;
+        if (di > 256 || di > dv)      s_cc_mode = false;
+        else if (dv > 256 && dv > di) s_cc_mode = true;
+    } else {
+        s_cc_mode = false;
+    }
+    if (s_cc_mode) st |= RSTAT_CC;
+    else           st &= (uint8_t)~RSTAT_CC;
+
+    s_status = st;
+}
+
+int main(void) {
+    SystemCoreClockUpdate();
+    SysTick_Config(SystemCoreClock / 1000U); // 1 ms tick
+
+    Chip_Clock_EnablePeriphClock(SYSCTL_CLOCK_GPIO);
+    Chip_Clock_EnablePeriphClock(SYSCTL_CLOCK_IOCON);
+
+    // Safe output disable HIGH immediately
+    LPC_GPIO_PORT->DIR[0] = (1UL << 17) | (1UL << 1);
+    output_hw_enable(false);
+
+    // ADC pinmux (AD0, AD1, AD5, AD6, AD7)
+    LPC_IOCON->PIO0[11] = IOCON_FUNC2 | IOCON_MODE_INACT | IOCON_ADMODE_EN;
+    LPC_IOCON->PIO0[12] = IOCON_FUNC2 | IOCON_MODE_INACT | IOCON_ADMODE_EN;
+    LPC_IOCON->PIO0[16] = IOCON_FUNC1 | IOCON_MODE_INACT | IOCON_ADMODE_EN;
+    LPC_IOCON->PIO0[22] = IOCON_FUNC1 | IOCON_MODE_INACT | IOCON_ADMODE_EN;
+    LPC_IOCON->PIO0[23] = IOCON_FUNC1 | IOCON_MODE_INACT | IOCON_ADMODE_EN;
+
+    // PWM pinmux (exact match to stock V4.06)
+    LPC_IOCON->PIO0[8]  = IOCON_FUNC2 | IOCON_MODE_INACT | IOCON_RESERVED_BIT_7; // CT16B0_MAT0 (Aux PWM3)
+    LPC_IOCON->PIO0[13] = IOCON_FUNC3 | IOCON_MODE_INACT | IOCON_DIGMODE_EN;     // CT32B1_MAT0 (Thermal PWM2)
+    LPC_IOCON->PIO0[14] = IOCON_FUNC3 | IOCON_MODE_INACT | IOCON_DIGMODE_EN;     // CT32B1_MAT1 (V_set PWM0)
+    LPC_IOCON->PIO0[21] = IOCON_FUNC1 | IOCON_MODE_INACT | IOCON_RESERVED_BIT_7; // CT16B1_MAT0 (I_set PWM1)
+
+    // UART pinmux (500 kbps)
+    LPC_IOCON->PIO0[18] = IOCON_FUNC1 | IOCON_MODE_INACT  | IOCON_RESERVED_BIT_7;
+    LPC_IOCON->PIO0[19] = IOCON_FUNC1 | IOCON_MODE_PULLUP | IOCON_RESERVED_BIT_7;
+
+    // Load factory EEPROM read-only (NEVER write EEPROM!)
+    iap_ee_read_ro(EE_ID_START,       &s_id,  sizeof(s_id));
+    iap_ee_read_ro(EE_CAL_START,      &s_cal, sizeof(s_cal));
+    iap_ee_read_ro(EE_SETPOINT_START, &s_sp,  sizeof(s_sp));
+    s_factory_cal = s_cal;
+    s_v_set = (s_sp.voltage <= 25600U) ? s_sp.voltage : 0;
+    s_i_set = (s_sp.current <= 25600U) ? s_sp.current : 2560;
+    s_ovp   = (s_sp.ovp     <= 28160U) ? s_sp.ovp     : 28160;
+    s_ocp   = (s_sp.ocp     <= 28160U) ? s_sp.ocp     : 28160;
+
+    // Init ADC @ 1.0 MHz (72 MHz / 72 -> clean S&H settling for high-Z op-amp dividers)
+    ADC_CLOCK_SETUP_T adc_cfg;
+    Chip_ADC_Init(LPC_ADC, &adc_cfg);
+    LPC_ADC->CR = ADC_CR_CLKDIV(71U);
+
+    // Init PWM timers (default 14-bit = 4.39 kHz, 2.95 mV LSB; benchmarked cleaner than stock 10-bit)
+    pwm_configure_timers(14);
+    pwm_update_all();
+
+    // Init 500 kbps UART (1-byte RX trigger for zero-latency GET/SET/poll frames)
+    Chip_UART_Init(LPC_USART);
+    Chip_UART_SetBaud(LPC_USART, 500000);
+    Chip_UART_ConfigData(LPC_USART, UART_LCR_WLEN8 | UART_LCR_SBS_1BIT);
+    Chip_UART_SetupFIFOS(LPC_USART, UART_FCR_FIFO_EN | UART_FCR_RX_RS | UART_FCR_TX_RS | UART_FCR_TRG_LEV0);
+    Chip_UART_TXEnable(LPC_USART);
+    Chip_UART_IntEnable(LPC_USART, UART_IER_RBRINT);
+    NVIC_SetPriority(UART0_IRQn, 1);
+    NVIC_EnableIRQ(UART0_IRQn);
+
+    static const uint8_t scan_ch[5] = { 0, 1, 5, 6, 7 };
+    uint32_t last_ctrl_ms = s_ms;
+
+    while (1) {
+        if (s_pwm_reconf) {
+            s_pwm_reconf = false;
+            pwm_configure_timers(s_pwm_bits);
+        }
+
+        // Scan all 5 ADC channels with 64x oversampling + median + IIR
+        for (int k = 0; k < 5; k++) {
+            uint8_t ch = scan_ch[k];
+            s_adc_os16[ch] = adc_sample_oversampled16(ch);
+        }
+
+        int32_t vc = cal_adc_signed(CAL_VOLT_READ, s_adc_os16[5]);
+        int32_t ic = cal_adc_signed(CAL_CURR_READ, s_adc_os16[1]);
+        int32_t tc = cal_adc_signed(CAL_TEMP_READ, s_adc_os16[7]);
+
+        s_v_act    = (vc < 0) ? 0 : (vc > 65535 ? 65535 : (uint16_t)vc);
+        s_i_signed = ic;
+        s_i_act    = (ic < 0) ? 0 : (ic > 65535 ? 65535 : (uint16_t)ic);
+        s_temp_cal = (tc < 0) ? 0 : (tc > 65535 ? 65535 : (uint16_t)tc);
+
+        uint32_t now = s_ms;
+        uint32_t dt  = now - last_ctrl_ms;
+        last_ctrl_ms = now;
+
+        eval_protections_and_control(dt);
+        pwm_update_all();
+    }
+}

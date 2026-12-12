@@ -1,4 +1,5 @@
 #include "riser_link.h"
+#include "riser_isp_boot.h"
 #include "app_board.h"
 #include <string.h>
 
@@ -61,15 +62,6 @@ static void load_flash_cal(void) {
     }
 }
 
-static void uart_init_500k(uint8_t ch) {
-    LPC_USART_T *u = riser_uart(ch);
-    Chip_UART_Init(u);
-    Chip_UART_SetBaud(u, 500000);
-    Chip_UART_ConfigData(u, UART_LCR_WLEN8 | UART_LCR_SBS_1BIT);
-    Chip_UART_SetupFIFOS(u, UART_FCR_FIFO_EN | UART_FCR_RX_RS | UART_FCR_TX_RS);
-    Chip_UART_TXEnable(u);
-}
-
 static void uart_flush(uint8_t ch) {
     LPC_USART_T *u = riser_uart(ch);
     Chip_UART_SetupFIFOS(u, UART_FCR_FIFO_EN | UART_FCR_RX_RS | UART_FCR_TX_RS);
@@ -77,13 +69,14 @@ static void uart_flush(uint8_t ch) {
     while (Chip_UART_Read(u, &d, 1) > 0) {}
 }
 
-static bool riser_get_u16(uint8_t ch, uint8_t obj, uint16_t *out) {
+bool riser_get_obj(uint8_t ch, uint8_t obj, uint8_t *payload, uint32_t max_len, uint32_t *out_len) {
+    if (ch > 1) return false;
     LPC_USART_T *u = riser_uart(ch);
     uint8_t tx[3] = { 0x82, obj, (uint8_t)(0x82 + obj) };
     for (int attempt = 0; attempt < 2; attempt++) {
         uart_flush(ch);
         Chip_UART_SendBlocking(u, tx, 3);
-        uint8_t rx[12];
+        uint8_t rx[20];
         uint32_t n = 0, expect = 0;
         uint32_t t0 = millis();
         while ((uint32_t)(millis() - t0) < 30U) {
@@ -94,8 +87,11 @@ static bool riser_get_u16(uint8_t ch, uint8_t obj, uint16_t *out) {
                 if (expect && n >= expect) break;
             }
         }
-        if (expect == 5U && n >= 5U && rx[1] == obj && sum8(rx, 4) == rx[4]) {
-            *out = (uint16_t)((rx[2] << 8) | rx[3]);
+        if (expect >= 3U && n >= expect && rx[1] == obj && sum8(rx, expect - 1U) == rx[expect - 1U]) {
+            uint32_t plen = expect - 3U;
+            if (plen > max_len) plen = max_len;
+            if (payload && plen) memcpy(payload, &rx[2], plen);
+            if (out_len) *out_len = plen;
             return true;
         }
         delay_ms(5);
@@ -103,7 +99,16 @@ static bool riser_get_u16(uint8_t ch, uint8_t obj, uint16_t *out) {
     return false;
 }
 
-static bool riser_set_u16(uint8_t ch, uint8_t obj, uint16_t val) {
+static bool riser_get_u16(uint8_t ch, uint8_t obj, uint16_t *out) {
+    uint8_t p[4];
+    uint32_t n = 0;
+    if (!riser_get_obj(ch, obj, p, sizeof(p), &n) || n < 2U) return false;
+    *out = (uint16_t)((p[0] << 8) | p[1]);
+    return true;
+}
+
+bool riser_set_u16_obj(uint8_t ch, uint8_t obj, uint16_t val) {
+    if (ch > 1) return false;
     LPC_USART_T *u = riser_uart(ch);
     uint8_t tx[5] = { 0x84, obj, (uint8_t)(val >> 8), (uint8_t)(val & 0xFF), 0 };
     tx[4] = sum8(tx, 4);
@@ -120,27 +125,79 @@ static bool riser_set_u16(uint8_t ch, uint8_t obj, uint16_t val) {
             if (expect && n >= expect) break;
         }
     }
-    return (expect >= 3U && n >= expect && sum8(rx, expect - 1) == rx[expect - 1]);
+    return (expect >= 3U && n >= expect && sum8(rx, expect - 1U) == rx[expect - 1U]);
+}
+
+bool riser_get_cal(uint8_t ch, uint8_t idx, uint32_t *gain, int32_t *offset) {
+    if (ch > 1 || idx > 7U) return false;
+    uint8_t p[8];
+    uint32_t n = 0;
+    if (!riser_get_obj(ch, (uint8_t)(0x0CU + idx), p, 8, &n) || n < 8U) return false;
+    if (gain)   *gain   = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+    if (offset) *offset = (int32_t)(((uint32_t)p[4] << 24) | ((uint32_t)p[5] << 16) | ((uint32_t)p[6] << 8) | p[7]);
+    return true;
+}
+
+bool riser_set_cal(uint8_t ch, uint8_t idx, uint32_t gain, int32_t offset) {
+    if (ch > 1 || idx > 7U) return false;
+    LPC_USART_T *u = riser_uart(ch);
+    uint32_t o = (uint32_t)offset;
+    uint8_t tx[11] = {
+        0x8A, (uint8_t)(0x0CU + idx),
+        (uint8_t)(gain >> 24), (uint8_t)(gain >> 16), (uint8_t)(gain >> 8), (uint8_t)gain,
+        (uint8_t)(o >> 24),    (uint8_t)(o >> 16),    (uint8_t)(o >> 8),    (uint8_t)o,
+        0
+    };
+    tx[10] = sum8(tx, 10);
+    uart_flush(ch);
+    Chip_UART_SendBlocking(u, tx, 11);
+    uint8_t rx[8];
+    uint32_t n = 0, expect = 0;
+    uint32_t t0 = millis();
+    while ((uint32_t)(millis() - t0) < 25U) {
+        uint8_t b;
+        if (Chip_UART_Read(u, &b, 1) == 1) {
+            if (n < sizeof(rx)) rx[n++] = b;
+            if (n == 1 && (rx[0] & 0xF0) == 0x80) expect = (uint32_t)(rx[0] & 0x0F) + 1U;
+            if (expect && n >= expect) break;
+        }
+    }
+    return (expect >= 3U && n >= expect && sum8(rx, expect - 1U) == rx[expect - 1U]);
+}
+
+bool riser_get_telemetry(uint8_t ch, riser_telem_t *out) {
+    if (ch > 1 || !out || g_ch[ch].riser_fw < 500U) return false;
+    memset(out, 0, sizeof(*out));
+    uint8_t p[4];
+    uint32_t n = 0;
+    if (!riser_get_obj(ch, 0x18, p, 4, &n) || n < 4U) return false;
+    out->v_os16 = (uint16_t)((p[0] << 8) | p[1]);
+    out->i_os16 = (uint16_t)((p[2] << 8) | p[3]);
+    if (!riser_get_obj(ch, 0x19, p, 4, &n) || n < 4U) return false;
+    out->i_signed = (int32_t)(((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]);
+    uint16_t pw = 0;
+    if (!riser_get_u16(ch, 0x1A, &pw)) return false;
+    out->pwm_bits = (uint8_t)pw;
+    if (!riser_get_obj(ch, 0x1B, p, 4, &n) || n < 4U) return false;
+    out->temp_cal  = (uint16_t)((p[0] << 8) | p[1]);
+    out->therm_pwm = (uint16_t)((p[2] << 8) | p[3]);
+    return true;
 }
 
 void riser_link_init(void) {
     memset(g_ch, 0, sizeof(g_ch));
     load_flash_cal();
 
-    // Boot both stock V4.06 risers from internal Flash (ISP=1, RESET 0 -> 1)
-    for (uint8_t ch = 0; ch < 2; ch++) {
-        riser_reset(ch, false);
-        riser_isp(ch, true);
-        uart_init_500k(ch);
-        g_ch[ch].ovp_raw = PSU_RAW_MAX_PROT;
-        g_ch[ch].ocp_raw = PSU_RAW_MAX_PROT;
-    }
-    delay_ms(10);
-    riser_reset(0, true);
-    riser_reset(1, true);
-    delay_ms(350); // Hardware reset supervisor delay (~300 ms)
+    // RAM-boot custom OpenRiser firmware onto both LPC1315 risers (with automatic stock fallback)
+    bool booted_ram[2] = { false, false };
+    uint8_t isp_err[2] = { 0, 0 };
+    riser_isp_boot_all(booted_ram, isp_err);
 
     for (uint8_t ch = 0; ch < 2; ch++) {
+        g_ch[ch].ram_booted = booted_ram[ch];
+        g_ch[ch].isp_err    = isp_err[ch];
+        g_ch[ch].ovp_raw    = PSU_RAW_MAX_PROT;
+        g_ch[ch].ocp_raw    = PSU_RAW_MAX_PROT;
         uint16_t v = 0;
         if (riser_get_u16(ch, 0x01, &v)) g_ch[ch].riser_fw = v;
         if (riser_get_u16(ch, 0x02, &v)) g_ch[ch].riser_hw = v;
@@ -158,9 +215,9 @@ static void poll_one_channel(uint8_t ch) {
 
     // Push pending OVP/OCP updates before normal 0x16 poll
     if (c->ovp_dirty) {
-        if (riser_set_u16(ch, 0x03, c->ovp_raw)) c->ovp_dirty = false;
+        if (riser_set_u16_obj(ch, 0x03, c->ovp_raw)) c->ovp_dirty = false;
     } else if (c->ocp_dirty) {
-        if (riser_set_u16(ch, 0x04, c->ocp_raw)) c->ocp_dirty = false;
+        if (riser_set_u16_obj(ch, 0x04, c->ocp_raw)) c->ocp_dirty = false;
     }
 
     uint8_t ctrl = (c->out_req ? 0x01U : 0x00U) | (c->ack_req ? 0x02U : 0x00U);

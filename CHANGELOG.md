@@ -2,6 +2,24 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.10 - 2026-12-12 (Stage 3.3 custom RAM-booted LPC1315 OpenRiser v5.01 & live PWM/ADC benchmark)
+
+- **Custom RAM-Bootable `LPC1315` Riser Firmware (`firmware/riser/` -> `riser_open.bin`, `4,004 / 7,392` B):**
+  - Linked at `0x10000300..0x10001FE0` (respecting NXP ROM ISP scratch RAM and IAP top 32 B), running 72 MHz from internal 12 MHz IRC (matching stock `V4.06` `0x0538` `SYSPLLCLKSEL=0`), waiting on `UART_LSR_TEMT` in `ResetISR_C` so ROM ISP's `G` reply `"0\r\n"` completes cleanly at 115,200 bps before PLL/UART reconfiguration.
+  - Preserves all 8 verified stock `V4.06` power-stage safety mechanisms: OVP including output-OFF back-feed, OCP, 500 ms OPP, hysteresis OTP (`< 0x3300` trip / `> 0x3A00` clear), `PIO0_13` piecewise-linear thermal PWM ramp (`0x1C50`), `PIO0_8` aux PWM (`OBJ 0F`), `V_set==0` hardware disable (`PIO0_17`), alarm-clear live gate, `1.5 s` comms watchdog, and read-only EEPROM loading (zero EEPROM writes).
+  - Upgraded ADC to `1.0 MHz` with 100-cycle MUX settling, `32×` oversampling (`16-bit` effective `0..65,520`), 3-sample median, and shift-4 IIR; upgraded PWM to native `14-bit` (`4.39 kHz`, `2.95 mV` LSB, live-selectable `10`/`12`/`13`/`14`-bit via `OBJ 0x1A`).
+  - Added extended telemetry & RAM calibration objects (`OBJ 0x0C..0x13` 8-byte RAM cal write with sanity bounds, `0x18` raw `os16` V/I ADC, `0x19` signed unclamped `I_act`, `0x1A` PWM bits, `0x1B` thermal `temp_cal`/`therm_pwm`, `0x1C` reset to factory EEPROM cal; `OBJ 0x01 = 501`).
+- **Front-Panel UART ISP RAM-Boot Loader (`firmware/app/riser_isp_boot.{h,c}`, `riser_blob.S`):**
+  - Embeds `riser_open.bin` inside `ps2342_open.bin` (`27,548 / 36,864` B, `9,316` B free, zero warnings), RAM-boots both risers simultaneously via NXP UART ISP (`?`/`Synchronized`/`U 23130`/`W`/`G T`) with WDT feeding and strict 500 ms timeouts, and automatically falls back to stock Flash boot on any error.
+  - Added `DIAG:RISER?` and `DIAG:RISER:PWM <10|12|13|14>` SCPI commands in `firmware/app/scpi.c` (`0.3.0-s3.3`).
+- **Live Bench & Keysight `34465A` Verification:**
+  - Verified both CH1 and CH2 RAM-boot `fw=501` (`ram=1`, `err=0`, `0` RX errors), live `PIO0_13` thermal PWM (`CH1 temp=21967 tpwm=7266`, `CH2 temp=22294 tpwm=6612`), and live unclamped current zero offsets (`CH1 isgn=-39` = `-9.1 mA`, `CH2 isgn=-71` = `-16.6 mA`, directly confirming the Stage 2 root cause of stock CH2 low-current zero-clamping).
+  - Benchmarked `10/12/13/14-bit` PWM on Keysight `34465A`: stock `10-bit` exhibits `46.7 mV` staircase jumps (`std = 2.12 mV @ 10 V, 3.94 mV @ 30 V`), while `14-bit` (`4.39 kHz`) achieves strictly monotonic `10 mV` steps (`2.95 mV` LSB) with lower noise (`std = 1.39 mV @ 10 V, 2.91 mV @ 30 V`).
+  - Passed full closed-loop HIL suite (`tools/hil_test.py --allow-hv --cold-nvm`) including `0..42 V` sweep, live `5.0 V` hardware OVP trip/recovery, and Shelly cold power-cycle survival.
+- **Files Added / Updated:**
+  - `firmware/riser/CMakeLists.txt`, `lpc1315_ram.ld`, `startup_riser.c`, `main.c`
+  - `firmware/app/riser_blob.S`, `riser_isp_boot.{h,c}`, `riser_link.{h,c}`, `scpi.c`, `main.c`, `firmware/CMakeLists.txt`
+
 ## 0.0.9 - 2026-12-12 (Stage 3.2 native SCPI-99 engine, Sector 15 NVM & closed-loop Keysight 34465A HIL)
 
 - **Native SCPI-99 / IEEE 488.2 Engine (`firmware/app/scpi.{h,c}`):**

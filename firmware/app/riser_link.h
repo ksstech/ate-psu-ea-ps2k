@@ -26,7 +26,18 @@ typedef struct {
 } psu_identity_t;
 
 typedef struct {
+    uint16_t v_os16;
+    uint16_t i_os16;
+    int32_t  i_signed;
+    uint16_t temp_cal;
+    uint16_t therm_pwm;
+    uint8_t  pwm_bits;
+} riser_telem_t;
+
+typedef struct {
     bool     comm_ok;
+    bool     ram_booted;
+    uint8_t  isp_err;
     uint16_t riser_fw;
     uint16_t riser_hw;
     uint16_t pmax_raw;
@@ -69,5 +80,11 @@ void     psu_set_ocp_raw(uint8_t ch, uint16_t raw);
 void     psu_set_output(uint8_t ch, bool on);
 void     psu_ack_alarms(uint8_t ch);
 void     psu_set_tracking(bool on);
+
+bool     riser_get_obj(uint8_t ch, uint8_t obj, uint8_t *payload, uint32_t max_len, uint32_t *out_len);
+bool     riser_set_u16_obj(uint8_t ch, uint8_t obj, uint16_t val);
+bool     riser_get_cal(uint8_t ch, uint8_t idx, uint32_t *gain, int32_t *offset);
+bool     riser_set_cal(uint8_t ch, uint8_t idx, uint32_t gain, int32_t offset);
+bool     riser_get_telemetry(uint8_t ch, riser_telem_t *out);
 
 #endif
