@@ -38,32 +38,36 @@ def pad_image(data: bytes) -> bytes:
 
 
 def enter_updater_if_needed(port: str | None) -> str:
-    """Return COM port of UPDATER1; if an open-firmware app is running, request updater entry."""
+    """Return COM port of the 0xB000 Updater; if an open app is running, request updater entry."""
     if port:
         return port
     ports = bench_hw.find_ea_ports()
-    for com, pnp in ports:
-        if "UPDATER1" in pnp.upper():
+    if not ports:
+        raise RuntimeError("No EA USB CDC device found (VID_232E&PID_0018)")
+    com, pnp = ports[0]
+    if "2818700657" in pnp and "MI_00" not in pnp.upper():
+        raise RuntimeError(
+            f"{com} is running stock V3.02 ({pnp}), which has no software updater jump. "
+            "Flash updater_installer.bin via PS2000T once, or enter UPDATER1."
+        )
+    # Probe *IDN? directly (works regardless of Windows IAD MI_00 PnP IDs)
+    ser = dump_all.open_serial(com)
+    try:
+        c = dump_all.DumperClient(ser)
+        idn = c.send_single("*IDN?", timeout=2.0)
+        if "UPDATER" in idn:
             return com
-    if ports:
-        com, pnp = ports[0]
-        if "2818700657" in pnp:
-            raise RuntimeError(
-                f"{com} is running stock V3.02 ({pnp}), which has no software updater jump. "
-                "Flash updater_installer.bin via PS2000T once, or enter UPDATER1."
-            )
-        print(f"Requesting updater mode from running app on {com} ({pnp})...")
-        ser = dump_all.open_serial(com)
-        try:
-            ser.write(f"SYST:FWUP:ENTER {FWUP_TOKEN}\r\n".encode("ascii"))
-            time.sleep(0.2)
-        finally:
-            ser.close()
-        com, pnp = bench_hw.wait_for_ea_port("UPDATER1", timeout=10.0)
-        print(f"Updater enumerated on {com} ({pnp})")
-        time.sleep(0.3)
-        return com
-    raise RuntimeError("No EA USB CDC device found (VID_232E&PID_0018)")
+        print(f"Running app on {com} ({idn}); requesting 0xB000 updater...")
+        ser.write(f"SYST:FWUP:ENTER {FWUP_TOKEN}\r\n".encode("ascii"))
+        time.sleep(0.2)
+    finally:
+        ser.close()
+
+    time.sleep(1.0)
+    com2, pnp2 = bench_hw.wait_for_ea_port(None, timeout=10.0)
+    print(f"Updater enumerated on {com2} ({pnp2})")
+    time.sleep(0.3)
+    return com2
 
 
 def flash_binary(bin_path: Path, port: str | None, power_cycle: bool) -> int:
@@ -125,9 +129,13 @@ def flash_binary(bin_path: Path, port: str | None, power_cycle: bool) -> int:
             bench_hw.ShellyOutlet().power_cycle(off_sec=4.0, settle_sec=3.5)
         else:
             print("Sending soft REBOOT...")
-            ok, _, err = client.send_block("REBOOT", timeout=3.0)
-            if not ok:
-                raise RuntimeError(f"REBOOT failed: {err}")
+            try:
+                ok, _, err = client.send_block("REBOOT", timeout=2.0)
+                if not ok:
+                    raise RuntimeError(f"REBOOT failed: {err}")
+            except OSError:
+                # Expected: USB disconnects immediately as MCU reboots
+                pass
             ser.close()
             time.sleep(1.5)
     finally:
