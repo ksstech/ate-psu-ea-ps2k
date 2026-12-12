@@ -31,7 +31,7 @@ The physical `LPC1752` has **64 KB Flash** (16 × 4 KB sectors), mapped as follo
 
 **Key takeaway:** The MCU **does** have 64 KB Flash (48 KB between bootloader and `FLASH_CAL`), **but** any firmware installed via the non-destructive `PS2000T` drag-and-drop bootloader on this `REV_1.02` unit **must be `<= 36,864` bytes** because the bootloader hardcodes the synthetic FAT12 volume capacity to `36,864` bytes. (As proven in §4 below, `36 KB` is more than enough — even full `UnifiedEngineering` + FreeRTOS + USBD + embedded riser compiles to only **`23,084` bytes**, leaving **`13.5–20 KB`** free!)
 
-### 1.3 Riser MCUs: NXP `LPC1315` (`32 KB` Flash / `8 KB` SRAM / `4 KB` EEPROM)
+### 1.3 Riser MCUs: NXP `LPC1315` (`32 KB` Flash / `8 KB` SRAM / `2 KB` EEPROM)
 - Each channel riser (`PS2000_LT/05`) uses an `LPC1315` (confirmed on 2018 hardware; Phase 3 Stage 2 will verify ISP `Read Part ID` on our Dec 2012 risers over `UART0`/`UART1` before running RAM-booted code).
 - Available SRAM for non-destructive UART ISP RAM-boot: `0x10000300..0x10001FDF` = **`7,392` bytes (`0x1CE0`)**, avoiding NXP ISP RAM (`0x1000017C..0x1000025B` and `0x10001F00..0x10001FFF`) and top 32 B IAP scratch.
 

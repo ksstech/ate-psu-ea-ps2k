@@ -50,10 +50,11 @@ Adopt **Option A2** (reuse `UnifiedEngineering`'s verified hardware drivers — 
 
 ---
 
-### Decisions Needed from Owner at Gate 2
+### Decisions Recorded & Next Steps at Gate 2
 
-1. **Approve Option A2 (bare-metal front + RAM-booted riser) with Option C staged bring-up** (Stage 3.1 front-only on stock risers first → Stage 3.2 RAM-booted custom risers)?
-2. **USB VID/PID preference for custom firmware:**
-   - **Recommended:** Keep EA's standard VID/PID (`0x232E` / matching stock CDC PID, so existing Raspberry Pi udev rules for `/dev/ate-psu-ps2k` and Windows COM port bindings keep working seamlessly without reconfiguration), OR use a distinct custom PID/serial string?
-3. **User calibration storage preference:**
-   - **Recommended:** Store user calibration + setpoints in LPC1752 Flash Sectors 11–13 (`0xB000..0xDFFF`, CRC32 wear-leveled, zero writes to factory riser EEPROM or `FLASH_CAL` at `0xE000`), pushed to RAM-booted risers on every boot.
+See full detailed comparisons and bootloader risk analysis in [docs/hardware-and-firmware-reference.md](hardware-and-firmware-reference.md).
+
+1. **Protocol scope decided:** **Direct native SCPI-99 over USB CDC only** — drop legacy EA binary protocol to simplify architecture and save `~1.5–2 KB` Flash.
+2. **Foundation decided:** **`UnifiedEngineering/EA-PS2000B-open-firmware` (`UE`)** as code base (using stock `V3.02` disassembly as hardware/protocol spec), starting with **Stage 3.1** (stock risers, read-only NVM, stock `0x232E:0x0018` VID/PID with modified version string, read-only diagnostics + rollback verification).
+3. **Bootloader policy recommended:** Read-only archival inspection of `0x0000..0x1FFF` / `0xB000..0xFFFF` in Stage 3.1 is safe, **never erase/reprogram Sectors 0–1** (high brick risk; `0xB000..0xDFFF` IAP provides safe access to all 48 KB if ever needed).
+4. **Remaining choice before Stage 3.1 scaffold:** Confirm **bare-metal superloop** (recommended, `~9–11 KB` Flash headroom + `> 9.5 KB` SRAM free) vs **trimmed FreeRTOS** (`~3–5 KB` Flash headroom).

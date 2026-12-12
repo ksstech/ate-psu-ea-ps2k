@@ -2,6 +2,19 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.4 - 2026-12-12 (Complete hardware, riser, foundation & bootloader risk reference)
+
+- **Detailed Research & Trade-Off Documentation (`docs/hardware-and-firmware-reference.md`):**
+  - Documented full datasheet- and binary-verified comparison of the two MCU types (`1x LPC1752FBD80` 64 KB Flash / 16 KB SRAM / 0 B EEPROM vs `2x LPC1315FBD48` 32 KB Flash / 8 KB SRAM / 2 KB EEPROM; corrected `LPC1315` EEPROM size from 4 KB to 2 KB in `docs/phase1b-mcu-v306-and-openfw-audit.md`).
+  - Verified stock `V3.02` USB Device Descriptor (`VID=0x232E, PID=0x0018` at `0x9F70`), `127` non-leaf functions, and 11-region Flash size breakdown (`34,304` B) against `UE` measured GCC 14.2.1 `-Os` sizes (`23,084` B with FreeRTOS / `~16.8 KB` bare-metal; `2,876` B riser).
+  - Documented `UE` vs decompiled `V3.02` foundation comparison, FreeRTOS vs bare-metal superloop trade-offs, and Stock Flash Riser vs Custom RAM-Booted Riser functional comparison.
+  - Recorded agreed direction: direct native SCPI-99 over USB CDC (dropping legacy EA binary protocol), retaining stock `0x232E:0x0018` VID/PID with modified version string, keeping factory NVM read-only initially, and starting with safest reversible Stage 3.1 proof-of-life.
+  - Analyzed bootloader inspection & modification feasibility: read-only archival dump of `0x0000..0x1FFF` / `0xB000..0xFFFF` in Stage 3.1 is safe, while erasing/reflashing Sectors 0–1 carries high single-bank brick risk and is unnecessary because IAP access to Sectors 11–13 (`0xB000..0xDFFF`) safely unlocks the full 48 KB if ever needed.
+- **Files Added / Updated:**
+  - `docs/hardware-and-firmware-reference.md`: consolidated full-detail reference.
+  - `docs/phase2-architecture-options.md`: updated Gate 2 decisions section.
+  - `docs/phase1b-mcu-v306-and-openfw-audit.md`: corrected `LPC1315` EEPROM spec to `2 KB`.
+
 ## 0.0.3 - 2026-12-12 (MCU Flash audit, V3.06 search, open-firmware audit & Phase 2 architecture options)
 
 - **MCU & Flash Capacity Verification:**
