@@ -2,6 +2,26 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.7 - 2026-12-12 (Stage 3.0 resident 0xB000 updater, installer & bench automation tools)
+
+- **Bench Automation Hardware Verified Live:**
+  - Discovered and verified Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, `S4PL-00416EU`, FW `2.2.0`): tested 4 s hardware `toggle_after` power-cycle confirming `COM8` (`USB\VID_232E&PID_0018\2818700657`) drops at `t=2 s` (`0.0 W`) and re-enumerates cleanly at `t=7.5 s` (`15.0 W`) with stock `V3.02 05.12.12`.
+  - Discovered and verified Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`) connected to PSU `OUT1` (`MEAS:VOLT:DC?` `+0.24 mV` with `OUT1` OFF, `+0,"No error"`).
+- **Stage 3.0 Resident Mini-Updater (`firmware/updater/` -> `0xB000..0xDFFF`, Sectors 11..13):**
+  - Built self-contained bare-metal USB-CDC IAP updater linked at `0xB000` (`9,764 / 12,288` B, `2,524` B free, zero compiler warnings, `UPD1` presence magic at `0xB01C`, verified via `arm-none-eabi-objdump` and `tools/verify_bin.py --updater`).
+  - Enumerates as `PS2342-06B Updater` (`Serial: UPDATER1`), displays `UPdAtEr / rEAdY` on LCDs, blinks Tracking LED at `4 Hz`, holds both risers safely in `RESET=0`, and strictly restricts IAP erase/write to Sectors `2..10` (`0x2000..0xAFFF`) with per-256-byte-page CRC-16 + readback verify and full-image IEEE CRC-32 + header validation before `REBOOT`.
+  - Added shared handoff ABI (`firmware/common/updater_abi.h`) using `LPC_RTC->GPREG[0..1]` for soft-entry and `WWDT`/`HardFault` crash auto-recovery.
+- **One-Time Installer (`firmware/updater_installer/` -> `updater_installer.bin`):**
+  - Embeds `updater.bin` via `.incbin` (`12,264 / 36,864` B), verifies `LPC1752` Part ID (`0x25001121`), installs `updater.bin` into blank Sectors `11..13` (`0xB000..0xDFFF`), verifies byte-for-byte, and immediately jumps into `0xB000`.
+- **Host Bench & Flashing Tooling (`tools/`):**
+  - `tools/bench_hw.py`: zero-dependency library & CLI for Shelly PowerStrip 4 (`192.168.1.61` `switch:3`), Keysight `34465A` (`192.168.1.51:5025`), and EA USB CDC port/serial detection.
+  - `tools/flash_front.py`: hands-free front-MCU flasher supporting both soft `REBOOT` and optional `--power-cycle` via Shelly; validated offline with `--self-test`.
+- **Files Added / Updated:**
+  - `firmware/common/updater_abi.h`, `firmware/ld/lpc1752_updater.ld`
+  - `firmware/updater/startup_updater.c`, `usb_desc_upd.c`, `usb_cdc_upd.c`, `main.c`
+  - `firmware/updater_installer/updater_blob.S`, `main.c`
+  - `firmware/CMakeLists.txt`, `tools/verify_bin.py`, `tools/bench_hw.py`, `tools/flash_front.py`
+
 ## 0.0.6 - 2026-12-12 (Stage 1 live hardware capture & Stage 2 full bootloader + riser analysis)
 
 - **Stage 1 Live Hardware Capture & Rollback Verification:**

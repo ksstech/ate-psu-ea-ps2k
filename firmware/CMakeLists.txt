@@ -71,3 +71,78 @@ add_custom_command(TARGET dumper.elf POST_BUILD
     COMMAND python "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/dumper.bin"
     COMMENT "Generating and verifying dumper.bin for PS2000T"
 )
+
+# Stage 3.0: Resident Mini-Updater at 0xB000..0xDFFF (Sectors 11..13, 12 KB)
+add_executable(updater.elf
+    updater/startup_updater.c
+    dumper/sysinit.c
+    dumper/lcd_status.c
+    updater/usb_desc_upd.c
+    updater/usb_cdc_upd.c
+    updater/main.c
+)
+target_include_directories(updater.elf PRIVATE
+    common
+    dumper
+    updater
+    "${UE_FRONT_DIR}"
+)
+target_link_libraries(updater.elf PRIVATE
+    lpc175x_hal
+    "${LPC17_DIR}/libs/libusbd_175x_6x_lib.a"
+)
+target_link_options(updater.elf PRIVATE
+    -mcpu=cortex-m3
+    -mthumb
+    -Os
+    -Wl,--gc-sections
+    --specs=nano.specs
+    --specs=nosys.specs
+    -T "${CMAKE_SOURCE_DIR}/ld/lpc1752_updater.ld"
+    -Wl,-Map=${CMAKE_BINARY_DIR}/updater.map
+)
+add_custom_command(
+    OUTPUT ${CMAKE_BINARY_DIR}/updater.bin
+    DEPENDS updater.elf
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:updater.elf> ${CMAKE_BINARY_DIR}/updater.bin
+    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:updater.elf>
+    COMMAND python "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" --updater "${CMAKE_BINARY_DIR}/updater.bin"
+    COMMENT "Generating and verifying 0xB000 updater.bin"
+)
+add_custom_target(updater_bin ALL DEPENDS ${CMAKE_BINARY_DIR}/updater.bin)
+
+# Stage 3.0: One-time PS2000T installer that flashes updater.bin into 0xB000..0xDFFF and boots it
+add_executable(updater_installer.elf
+    dumper/startup_lpc1752.c
+    dumper/sysinit.c
+    dumper/lcd_status.c
+    updater_installer/updater_blob.S
+    updater_installer/main.c
+)
+add_dependencies(updater_installer.elf updater_bin)
+set_source_files_properties(updater_installer/updater_blob.S PROPERTIES
+    OBJECT_DEPENDS "${CMAKE_BINARY_DIR}/updater.bin"
+    COMPILE_DEFINITIONS "UPDATER_BIN_PATH=\"${CMAKE_BINARY_DIR}/updater.bin\""
+)
+target_include_directories(updater_installer.elf PRIVATE
+    common
+    dumper
+    "${UE_FRONT_DIR}"
+)
+target_link_libraries(updater_installer.elf PRIVATE lpc175x_hal)
+target_link_options(updater_installer.elf PRIVATE
+    -mcpu=cortex-m3
+    -mthumb
+    -Os
+    -Wl,--gc-sections
+    --specs=nano.specs
+    --specs=nosys.specs
+    -T "${CMAKE_SOURCE_DIR}/ld/lpc1752_app.ld"
+    -Wl,-Map=${CMAKE_BINARY_DIR}/updater_installer.map
+)
+add_custom_command(TARGET updater_installer.elf POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:updater_installer.elf> ${CMAKE_BINARY_DIR}/updater_installer.bin
+    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:updater_installer.elf>
+    COMMAND python "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/updater_installer.bin"
+    COMMENT "Generating and verifying updater_installer.bin for PS2000T"
+)
