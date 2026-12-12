@@ -114,8 +114,8 @@ int main(void) {
 
     StopWatch_Init();
     display_init();
-    display_show_text(0, "OPEn 3-3", 0);
-    display_show_text(1, "rISEr   ", 0);
+    display_show_text(0, "OPEn 3-4", 0);
+    display_show_text(1, "CAL     ", 0);
 
     wdt_arm_4s();
     nvm_init();

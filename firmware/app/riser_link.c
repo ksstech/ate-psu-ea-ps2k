@@ -1,7 +1,10 @@
 #include "riser_link.h"
 #include "riser_isp_boot.h"
+#include "nvm_store.h"
 #include "app_board.h"
 #include <string.h>
+
+static const uint8_t k_nvm_to_riser_cal[4] = { 0, 1, 4, 5 }; // VSET, ISET, VACT, IACT
 
 typedef struct {
     uint32_t magic;
@@ -184,6 +187,25 @@ bool riser_get_telemetry(uint8_t ch, riser_telem_t *out) {
     return true;
 }
 
+bool riser_reset_factory_cal(uint8_t ch) {
+    if (ch > 1 || g_ch[ch].riser_fw < 500U) return false;
+    return riser_set_u16_obj(ch, 0x1C, 1U);
+}
+
+void riser_apply_nvm_cal(uint8_t ch) {
+    if (ch > 1 || g_ch[ch].riser_fw < 500U) return;
+    uint8_t mask = g_nvm.cal_mask[ch];
+    for (uint8_t slot = 0; slot < 4U; slot++) {
+        if (mask & (1U << slot)) {
+            uint32_t g = g_nvm.cal[ch][slot].gain;
+            int32_t  o = g_nvm.cal[ch][slot].offset;
+            if (g >= 10000U && g <= 120000U && o >= -8000 && o <= 8000) {
+                riser_set_cal(ch, k_nvm_to_riser_cal[slot], g, o);
+            }
+        }
+    }
+}
+
 void riser_link_init(void) {
     memset(g_ch, 0, sizeof(g_ch));
     load_flash_cal();
@@ -207,6 +229,7 @@ void riser_link_init(void) {
         if (riser_get_u16(ch, 0x0A, &v)) g_ch[ch].i_set_raw = (v <= PSU_RAW_MAX_SET) ? v : 0;
         if (riser_get_u16(ch, 0x15, &v)) g_ch[ch].pmax_raw = v;
         g_ch[ch].out_req = false; // Always boot with outputs safely OFF
+        riser_apply_nvm_cal(ch);  // Overlay Sector 15 user calibration if active
     }
 }
 

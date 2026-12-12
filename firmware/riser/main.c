@@ -38,7 +38,7 @@ static volatile uint16_t s_v_set      = 0;
 static volatile uint16_t s_i_set      = 0;
 static volatile uint16_t s_ovp        = 28160;
 static volatile uint16_t s_ocp        = 28160;
-static volatile uint8_t  s_pwm_bits   = 14; // 14-bit = 4.39 kHz, 2.95 mV LSB (selectable 10/12/13/14 via OBJ 0x1A)
+static volatile uint8_t  s_pwm_bits   = 13; // 13-bit = 8.79 kHz, 5.9 mV LSB (selectable 10/12/13/14 via OBJ 0x1A)
 static volatile bool     s_pwm_reconf = false;
 
 static volatile uint8_t  s_status     = 0;
@@ -179,20 +179,20 @@ static uint16_t adc_sample_oversampled16(uint8_t ch) {
     LPC_ADC->CR = cr_base;
     uint16_t raw16 = (uint16_t)((sum + 1U) >> 1);
 
-    // 3-sample median + shift-4 IIR smoothing
+    // 3-sample median + shift-3 IIR smoothing (tau = 8 scans ~ 44 ms)
     s_med_hist[ch][2] = s_med_hist[ch][1];
     s_med_hist[ch][1] = s_med_hist[ch][0];
     s_med_hist[ch][0] = raw16;
     if (!s_iir_init[ch]) {
         s_med_hist[ch][1] = raw16;
         s_med_hist[ch][2] = raw16;
-        s_iir_acc[ch]     = (uint32_t)raw16 << 4;
+        s_iir_acc[ch]     = (uint32_t)raw16 << 3;
         s_iir_init[ch]    = true;
     }
     uint16_t med = median3(s_med_hist[ch][0], s_med_hist[ch][1], s_med_hist[ch][2]);
-    int32_t diff = ((int32_t)med << 4) - (int32_t)s_iir_acc[ch];
-    s_iir_acc[ch] = (uint32_t)((int32_t)s_iir_acc[ch] + (diff >> 4));
-    return (uint16_t)((s_iir_acc[ch] + 8U) >> 4);
+    int32_t diff = ((int32_t)med << 3) - (int32_t)s_iir_acc[ch];
+    s_iir_acc[ch] = (uint32_t)((int32_t)s_iir_acc[ch] + (diff >> 3));
+    return (uint16_t)((s_iir_acc[ch] + 4U) >> 3);
 }
 
 static void uart_send_buf(const uint8_t *buf, uint32_t len) {
@@ -491,8 +491,8 @@ int main(void) {
     Chip_ADC_Init(LPC_ADC, &adc_cfg);
     LPC_ADC->CR = ADC_CR_CLKDIV(71U);
 
-    // Init PWM timers (default 14-bit = 4.39 kHz, 2.95 mV LSB; benchmarked cleaner than stock 10-bit)
-    pwm_configure_timers(14);
+    // Init PWM timers (default 13-bit = 8.79 kHz, 5.9 mV LSB: monotonic 10 mV steps + minimal mid-duty bow)
+    pwm_configure_timers(13);
     pwm_update_all();
 
     // Init 500 kbps UART (1-byte RX trigger for zero-latency GET/SET/poll frames)

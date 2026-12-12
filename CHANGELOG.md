@@ -2,6 +2,21 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.11 - 2026-12-12 (Stage 3.4 guarded user calibration, automated Keysight 34465A calibration & full HIL verification)
+
+- **Guarded Per-Channel Calibration Engine (`0.4.0-s3.4`, `29,216 / 36,864` B, `7,648` B free, zero warnings):**
+  - Added PIN-guarded SCPI calibration subsystem (`firmware/app/scpi.c`): `CAL:SEC:STAT` (default locked, PIN `2342`, auto-relocked on `*RST`), `CAL:RAW?`, `CAL:COEF? <VSET|ISET|VACT|IACT>`, `CAL:COEF`, `CAL:SAVE` (wear-leveled Sector 15 NVM), and `CAL:DEF` (instant rollback to untouched factory riser EEPROM via `OBJ 0x1C`).
+  - Added boot-time user calibration overlay in `firmware/app/riser_link.{h,c}` (`riser_apply_nvm_cal()`, `riser_reset_factory_cal()`) so Sector 15 user calibrations automatically apply to RAM-booted risers on every cold boot without ever writing riser EEPROM or front `FLASH_CAL`.
+  - Refined `firmware/riser/main.c` default PWM to `13-bit` (`8.79 kHz`, `5.9 mV` LSB — monotonic `10 mV` steps, lowest `30 V` noise `2.70 mV`, minimal mid-duty bow) and tightened ADC IIR from `shift-4` to `shift-3` (`tau ~ 44 ms`) for 2× faster step settling.
+- **Automated Keysight `34465A` Calibration & Verification (`tools/cal_voltage_dmm.py`, `docs/stage3-bench-verification.md`):**
+  - Executed automated 5-point OLS voltage calibration (`2..40 V`) on CH1 + zero-load `IACT` offset trim on both CH1 and CH2, verified across a 10-point `0.5..42 V` sweep and a Shelly cold power-cycle:
+    - CH1 `VSET` (`36044,+461` -> `36187,+439`), `VACT` (`60017,-216` -> `59723,-197`): `Max |Set Err|` reduced from `55.47 mV` stock (`100.62 mV` uncal) to **`19.66 mV` (`0.047%` FS)**; `Max |Meas Err|` reduced from `87.47 mV` stock (`157.62 mV` uncal) to **`15.64 mV` (`0.037%` FS)** (`5.000 V` -> `5.0011 V` DMM / `4.999 V` PSU).
+    - CH1 `IACT` (`-897 -> -860`) and CH2 `IACT` (`-1089 -> -1021`) zero-load readbacks trimmed from `-8.9 mA` / `-16.4 mA` to **`+0.00 mA`**, eliminating CH2's low-current zero-clamping dead-zone.
+    - Verified cold-boot persistence across Shelly AC power-cycle and passed **6/6** checks in the final `tools/hil_test.py --allow-hv --cold-nvm` regression run (`Max |Meas Err| = 13.84 mV`, live `5.0 V` OVP trip/recovery, Sector 15 `*SAV`/`*RCL` preserving user cal).
+- **Files Added / Updated:**
+  - `firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`, `firmware/app/main.c`, `firmware/riser/main.c`
+  - `tools/cal_voltage_dmm.py`, `docs/stage3-bench-verification.md`
+
 ## 0.0.10 - 2026-12-12 (Stage 3.3 custom RAM-booted LPC1315 OpenRiser v5.01 & live PWM/ADC benchmark)
 
 - **Custom RAM-Bootable `LPC1315` Riser Firmware (`firmware/riser/` -> `riser_open.bin`, `4,004 / 7,392` B):**

@@ -9,13 +9,17 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR "0.3.0-s3.3"
+#define FW_VERSION_STR "0.4.0-s3.4"
 #define FWUP_TOKEN     "A55A1234"
+#define CAL_SEC_PIN    "2342"
 
 bool g_rwl = false;
 
-static uint8_t s_sel_ch = 0; // Active SCPI channel (0=CH1, 1=CH2)
-static uint8_t s_esr    = 0;
+static uint8_t s_sel_ch     = 0;    // Active SCPI channel (0=CH1, 1=CH2)
+static uint8_t s_esr        = 0;
+static bool    s_cal_locked = true; // Guarded calibration write lock (default locked)
+
+static const uint8_t k_cal_slot_to_riser[4] = { 0, 1, 4, 5 }; // VSET, ISET, VACT, IACT
 
 // 8-entry SCPI error queue
 #define ERR_Q_SZ 8
@@ -55,6 +59,37 @@ static bool ieq(const char *a, const char *b) {
         if (up_ch(*a++) != up_ch(*b++)) return false;
     }
     return (*a == '\0' && *b == '\0');
+}
+
+static int parse_cal_slot(const char *name) {
+    if (ieq(name, "VSET")) return 0;
+    if (ieq(name, "ISET")) return 1;
+    if (ieq(name, "VACT")) return 2;
+    if (ieq(name, "IACT")) return 3;
+    return -1;
+}
+
+static bool parse_i32_dec(const char *s, int32_t *out) {
+    if (!s) return false;
+    while (*s == ' ' || *s == '\t') s++;
+    bool neg = false;
+    if (*s == '-') { neg = true; s++; }
+    else if (*s == '+') { s++; }
+    if (*s < '0' || *s > '9') return false;
+    uint32_t v = 0;
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10U + (uint32_t)(*s - '0');
+        s++;
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s != '\0') return false;
+    *out = neg ? -(int32_t)v : (int32_t)v;
+    return true;
+}
+
+static void put_i32(int32_t v) {
+    if (v < 0) { usb_cdc_puts("-"); usb_cdc_put_u32((uint32_t)(-v)); }
+    else       { usb_cdc_put_u32((uint32_t)v); }
 }
 
 // Parse fixed-point decimal (e.g. "12.345", "5", ".5") into signed milli-units
@@ -210,6 +245,7 @@ static void exec_one(char *cmd) {
             psu_ack_alarms(ch);
         }
         s_sel_ch = 0;
+        s_cal_locked = true;
         return;
     }
     if (ieq(cmd, "*CLS")) { err_clear(); return; }
@@ -423,6 +459,83 @@ static void exec_one(char *cmd) {
         return;
     }
 
+    // --- Guarded Calibration Subsystem (Stage 3.4) ---
+    if (ieq(cmd, "CAL:SEC:STAT?") || ieq(cmd, "CALIBRATION:SECURE:STATE?")) {
+        usb_cdc_puts(s_cal_locked ? "1\r\n" : "0\r\n");
+        return;
+    }
+    if (ieq(cmd, "CAL:SEC:STAT") || ieq(cmd, "CALIBRATION:SECURE:STATE")) {
+        char *comma = strchr(arg, ',');
+        if (comma) *comma++ = '\0';
+        while (*arg == ' ' || *arg == '\t') arg++;
+        if (ieq(arg, "ON") || ieq(arg, "1")) {
+            s_cal_locked = true;
+            return;
+        }
+        if ((ieq(arg, "OFF") || ieq(arg, "0")) && comma) {
+            while (*comma == ' ' || *comma == '\t') comma++;
+            if (strcmp(comma, CAL_SEC_PIN) == 0) {
+                s_cal_locked = false;
+                return;
+            }
+            err_push(-222);
+            return;
+        }
+        err_push(-100);
+        return;
+    }
+    if (ieq(cmd, "CAL:RAW?")) {
+        riser_telem_t t;
+        if (!riser_get_telemetry(s_sel_ch, &t)) { err_push(-200); return; }
+        const psu_ch_t *c = &g_ch[s_sel_ch];
+        usb_cdc_put_u32(t.v_os16);    usb_cdc_puts(",");
+        usb_cdc_put_u32(t.i_os16);    usb_cdc_puts(",");
+        usb_cdc_put_u32(c->v_act_raw); usb_cdc_puts(",");
+        put_i32(t.i_signed);          usb_cdc_puts(",");
+        usb_cdc_put_u32(c->v_set_raw); usb_cdc_puts(",");
+        usb_cdc_put_u32(c->i_set_raw); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "CAL:COEF?")) {
+        int slot = parse_cal_slot(arg);
+        if (slot < 0) { err_push(-100); return; }
+        uint32_t g = 0; int32_t o = 0;
+        if (!riser_get_cal(s_sel_ch, k_cal_slot_to_riser[slot], &g, &o)) { err_push(-200); return; }
+        bool is_user = (g_nvm.cal_mask[s_sel_ch] & (1U << slot)) != 0;
+        usb_cdc_put_u32(g); usb_cdc_puts(",");
+        put_i32(o);         usb_cdc_puts(is_user ? ",USER\r\n" : ",FACT\r\n");
+        return;
+    }
+    if (ieq(cmd, "CAL:COEF")) {
+        if (s_cal_locked) { err_push(-200); return; }
+        if (g_ch[s_sel_ch].riser_fw < 500U) { err_push(-200); return; }
+        char *c1 = strchr(arg, ',');
+        char *c2 = c1 ? strchr(c1 + 1, ',') : NULL;
+        if (!c1 || !c2) { err_push(-100); return; }
+        *c1++ = '\0'; *c2++ = '\0';
+        int slot = parse_cal_slot(arg);
+        int32_t g_i = 0, o_i = 0;
+        if (slot < 0 || !parse_i32_dec(c1, &g_i) || !parse_i32_dec(c2, &o_i)) { err_push(-100); return; }
+        if (g_i < 10000 || g_i > 120000 || o_i < -8000 || o_i > 8000) { err_push(-222); return; }
+        if (!riser_set_cal(s_sel_ch, k_cal_slot_to_riser[slot], (uint32_t)g_i, o_i)) { err_push(-200); return; }
+        g_nvm.cal[s_sel_ch][slot].gain   = (uint32_t)g_i;
+        g_nvm.cal[s_sel_ch][slot].offset = o_i;
+        g_nvm.cal_mask[s_sel_ch] |= (uint8_t)(1U << slot);
+        return;
+    }
+    if (ieq(cmd, "CAL:SAVE")) {
+        if (s_cal_locked) { err_push(-200); return; }
+        if (!nvm_save()) err_push(-200);
+        return;
+    }
+    if (ieq(cmd, "CAL:DEF")) {
+        if (s_cal_locked) { err_push(-200); return; }
+        g_nvm.cal_mask[s_sel_ch] = 0;
+        memset(g_nvm.cal[s_sel_ch], 0, sizeof(g_nvm.cal[s_sel_ch]));
+        if (!riser_reset_factory_cal(s_sel_ch) || !nvm_save()) err_push(-200);
+        return;
+    }
+
     // --- Diagnostics ---
     if (ieq(cmd, "DIAG:STATE?")) {
         emit_ch_state(0);
@@ -484,6 +597,7 @@ static void exec_one(char *cmd) {
 
 void scpi_init(void) {
     s_sel_ch = 0;
+    s_cal_locked = true;
     err_clear();
     g_rwl = false;
 }

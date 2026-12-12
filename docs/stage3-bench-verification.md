@@ -1,0 +1,98 @@
+# Stage 3 Implementation & Live Bench Verification Report
+
+**Target Unit:** EA Elektro-Automatik `PS 2342-06B` (Art. `39200120`, S/N `2818700657`, Dual `0–42 V / 6 A / 100 W`)  
+**Firmware Version:** `EA-Open,PS 2342-06B,2818700657,0.4.0-s3.4` (Front `LPC1752`) + `OpenRiser v5.01` (`fw=501`, RAM-booted on both `LPC1315` risers)  
+**Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`, wired to `OUT1`) and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
+
+---
+
+## 1. Architecture & Flash Memory Map
+
+All three MCUs remain 100% reversible to stock (`V3.02` + `V4.06`): factory bootloader (`0x0000..0x1FFF`), `FLASH_CAL` (`0xE000..0xEFFF`), and both risers' internal Flash and EEPROM are **never erased or written**.
+
+| MCU / Region | Address | Size | Used | Free | Role |
+|---|---|---:|---:|---:|---|
+| Front `LPC1752` Bootloader (S0–S1) | `0x0000..0x1FFF` | `8,192` B | `7,776` B | — | **Stock `PS2000T` USB MSC (untouched, read-only)** |
+| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`29,216` B** | **`7,648` B** | Bare-metal SCPI-99 app + embedded `riser_open.bin` |
+| Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | `9,764` B | `2,524` B | Hands-free USB CDC IAP updater (`UPD1` magic, S2–S10 only) |
+| Front `LPC1752` Factory Cal (S14) | `0xE000..0xEFFF` | `4,096` B | `288` B | — | **Stock `FLASH_CAL` (untouched, read-only)** |
+| Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 user settings (`*SAV`/`*RCL`) + `CAL` overlays |
+| Riser `LPC1315` RAM-Boot (`CH1` & `CH2`) | `0x10000300..0x10001FDF` | `7,392` B | **`4,004` B** | `3,388` B | Custom `OpenRiser v5.01` loaded at boot via UART ISP |
+
+### Safety & Recovery Guarantees
+- **Front-panel Watchdog & Crash Auto-Recovery:** `4.0 s` `LPC_WWDT` + `HardFault`/boot-fail counter automatically drops into the `0xB000` Resident Updater if an application ever faults or fails to run `>= 2 s`.
+- **Riser ISP Auto-Fallback:** If UART ISP RAM-boot fails on either channel (`err_stage != 0`), the front MCU automatically falls back to booting stock `V4.06` from internal riser Flash.
+- **Preserved Stock Power-Stage Protections (`firmware/riser/main.c`):** OVP (including output-OFF back-feed), OCP, `500 ms` OPP (`120 W`), hysteresis OTP (`< 0x3300` trip / `> 0x3A00` clear), **`PIO0_13` piecewise-linear thermal PWM curve (`0x1C50`)**, `PIO0_8` aux PWM (`OBJ 0F`), `V_set == 0` hardware output disable (`PIO0_17`), live-condition alarm-ack gate, and `1.5 s` comms watchdog.
+- **1-Step Stock Rollback:** Hold `CH1 ON/OFF` + `CH1 PRESET` during power-on to enter stock `PS2000T` USB MSC and copy `backups/ps2342-06b_v3.02_stock.bin` as `firmware.bin`, or run `python tools/flash_front.py backups/ps2342-06b_v3.02_stock.bin`.
+
+---
+
+## 2. Live PWM Resolution & Noise Benchmark (`OUT1` on Keysight `34465A`)
+
+Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while factory `OBJ 0C`/`0D` calibration coefficients are native **14-bit (`0..16383`)**, producing `46.5 mV` staircase jumps that cannot resolve `10 mV` steps.
+
+| PWM Mode | Carrier | DAC LSB (`42 V`) | `5.00..5.05 V` (`10 mV` steps measured) | `10 V` Noise Std (`p2p`) | `30 V` Noise Std (`p2p`) | Notes |
+|---|---:|---:|---|---:|---:|---|
+| Stock `10-bit` | `35.16 kHz` | `46.5 mV` | `0.8, 0.4, 0.2, 0.3, 46.7 mV` | `2.12 mV` (`7.49 mV`) | `3.94 mV` (`15.29 mV`) | Coarse staircase |
+| `12-bit` | `17.58 kHz` | `11.8 mV` | `13.4, 12.6, 12.5, 12.2, 12.1 mV` | `1.09 mV` (`3.92 mV`) | `3.66 mV` (`11.14 mV`) | 1 skipped step / 60 mV |
+| **`13-bit` (Default)** | **`8.79 kHz`** | **`5.9 mV`** | **`11.2, 6.0, 11.6, 11.4, 6.0 mV`** | **`1.11 mV` (`4.41 mV`)** | **`2.70 mV` (`9.20 mV`)** | **Monotonic `10 mV` steps + lowest `30 V` noise + low mid-duty bow** |
+| `14-bit` | `4.39 kHz` | `2.95 mV` | `11.6, 8.5, 8.5, 11.7, 8.9 mV` | `1.39 mV` (`4.45 mV`) | `2.91 mV` (`9.52 mV`) | Slight `-15 mV` mid-duty RC bow |
+
+*(Live-selectable anytime via `DIAG:RISER:PWM <10|12|13|14>`.)*
+
+---
+
+## 3. Before vs. After Calibration Results (`OUT1` on Keysight `34465A`)
+
+### 3.1 Voltage Setpoint & Readback (`CH1`, `0.5 V .. 42.0 V`)
+5-point ordinary least-squares calibration (`2, 10, 20, 30, 40 V`) via `tools/cal_voltage_dmm.py`:
+- `CH1 VSET`: `gain 36044 -> 36187`, `offset +461 -> +439`
+- `CH1 VACT`: `gain 60017 -> 59723`, `offset -216 -> -197`
+
+| Setpoint | Stock `V4.06` Set Err | Stock `V4.06` Meas Err | **Calibrated `0.4.0` DMM V** | **Calibrated Set Err** | **Calibrated Meas Err** | **LCD1** |
+|---:|---:|---:|---:|---:|---:|---|
+| `0.500 V` | — | — | `0.516833 V` | `+16.83 mV` | `-14.83 mV` | ` 0.50 0.000` |
+| `1.000 V` | `+55.47 mV` | `-87.47 mV` | `1.014209 V` | **`+14.21 mV`** | **`-15.21 mV`** | ` 1.00 0.000` |
+| `2.000 V` | — | — | `2.009201 V` | **`+9.20 mV`** | **`-11.20 mV`** | ` 2.00 0.000` |
+| `5.000 V` | `+42.72 mV` | `-59.72 mV` | `5.001081 V` | **`+1.08 mV`** | **`-2.08 mV`** | ` 5.00 0.000` |
+| `10.000 V` | `+33.62 mV` | `-25.62 mV` | `9.987422 V` | **`-12.58 mV`** | **`+7.58 mV`** | ` 9.99 0.000` |
+| `15.000 V` | — | — | `14.986107 V` | **`-13.89 mV`** | **`+12.89 mV`** | `15.00 0.000` |
+| `20.000 V` | `-19.47 mV` | `+3.47 mV` | `19.982530 V` | **`-17.47 mV`** | **`+5.47 mV`** | `19.99 0.000` |
+| `30.000 V` | `-10.20 mV` | `+42.20 mV` | `29.988360 V` | **`-11.64 mV`** | **`+15.64 mV`** | `30.00 0.000` |
+| `40.000 V` | — | — | `40.008054 V` | **`+8.05 mV`** | **`-8.05 mV`** | `40.00 0.000` |
+| `42.000 V` | `-31.98 mV` | `+70.98 mV` | `42.019662 V` | **`+19.66 mV`** | **`-4.66 mV`** | `42.01 0.000` |
+| **Max \|Err\|** | **`55.47 mV`** (`100.6 mV` uncal) | **`87.47 mV`** (`157.6 mV` uncal) | — | **`19.66 mV` (`0.047%` FS)** | **`15.64 mV` (`0.037%` FS)** | Exact half-up |
+
+*(The remaining `±17 mV` (`0.04%` FS) U-shaped residual is the intrinsic second-order INL of the `LPC1315` 12-bit SAR ADC and analog PWM buffer — already **4×–5× tighter** than EA's `0.2%` / `±84 mV` specification while staying 100% compatible with linear `(gain, offset)` math.)*
+
+### 3.2 Low-Current Zero-Clamping Fix (`CH1` & `CH2`)
+- **CH1 `IACT`:** `offset -897 -> -860` (`gain = 60205` preserved); unloaded signed readback improved from **`-38` counts (`-8.9 mA`) -> `0` counts (`0.00 mA`)**.
+- **CH2 `IACT`:** `offset -1089 -> -1021` (`gain = 65357` preserved); unloaded signed readback improved from **`-70` counts (`-16.4 mA`, which caused `22.4 mA` loads to clamp to `0.000 A`) -> `0` counts (`0.00 mA`)**.
+
+---
+
+## 4. Native SCPI-99 Command Quick Reference (`115200 8N1` / USB CDC)
+
+- **IEEE 488.2:** `*IDN?`, `*RST`, `*CLS`, `*ESR?`, `*STB?`, `*OPC`, `*OPC?`, `*SAV 0`, `*RCL 0`
+- **System:** `SYST:ERR?`, `SYST:VERS?`, `SYST:REM`, `SYST:LOC`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `SYST:REBOOT`, `SYST:FWUP:ENTER A55A1234`
+- **Channel & Output:** `INST:NSEL <1|2>`, `INST:NSEL?`, `INST:SEL <OUT1|OUT2>`, `OUTP <ON|OFF|1|0>`, `OUTP?`, `OUTP:TRAC <ON|OFF>`, `OUTP:TRAC?`, `OUTP:PROT:CLE`
+- **Setpoints & Protections:** `VOLT <V>`, `VOLT?`, `CURR <A>`, `CURR?`, `VOLT:PROT <V>`, `VOLT:PROT?`, `CURR:PROT <A>`, `CURR:PROT?`
+- **Measurements & Status:** `MEAS:VOLT?`, `MEAS:CURR?`, `MEAS:POW?`, `STAT:QUES:COND?`
+- **Guarded Calibration (`PIN = 2342`):**
+  - `CAL:SEC:STAT?` / `CAL:SEC:STAT OFF,2342` / `CAL:SEC:STAT ON`
+  - `CAL:RAW?` -> `v_os16,i_os16,v_act_raw,i_signed_raw,v_set_raw,i_set_raw`
+  - `CAL:COEF? <VSET|ISET|VACT|IACT>` -> `gain,offset,<USER|FACT>`
+  - `CAL:COEF <VSET|ISET|VACT|IACT>,<gain>,<offset>`
+  - `CAL:SAVE` (persists to wear-leveled Sector 15 NVM)
+  - `CAL:DEF` (resets selected channel to factory EEPROM coefficients and saves)
+- **Diagnostics:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:RISER?`, `DIAG:RISER:PWM <10|12|13|14>`
+
+---
+
+## 5. Next Optional Bench Steps (When Ready)
+1. **Calibrate CH2 Voltage:** Move the Keysight `34465A` leads from `OUT1` to `OUT2` and run:
+   ```powershell
+   python tools/cal_voltage_dmm.py --channel 2 --cold-verify
+   ```
+2. **Loaded Current Calibration (`ISET`/`IACT` gain):** When an electronic load or precision shunt is connected in series with the `34465A`, `CAL:COEF ISET,...` and `CAL:COEF IACT,...` can trim full-scale current gain in the exact same way.
+3. **Optional Permanent Riser Flash:** Not required (RAM-boot adds `< 0.9 s` at power-on and keeps stock `V4.06` untouched in riser Flash as an instant fallback).
