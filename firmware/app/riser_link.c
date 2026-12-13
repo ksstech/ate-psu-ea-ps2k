@@ -184,6 +184,10 @@ bool riser_get_telemetry(uint8_t ch, riser_telem_t *out) {
     if (!riser_get_obj(ch, 0x1B, p, 4, &n) || n < 4U) return false;
     out->temp_cal  = (uint16_t)((p[0] << 8) | p[1]);
     out->therm_pwm = (uint16_t)((p[2] << 8) | p[3]);
+    if (riser_get_obj(ch, 0x1D, p, 4, &n) && n >= 4U) {
+        out->ref_os16  = (uint16_t)((p[0] << 8) | p[1]);
+        out->loop_os16 = (uint16_t)((p[2] << 8) | p[3]);
+    }
     return true;
 }
 

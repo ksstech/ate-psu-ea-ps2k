@@ -2,6 +2,22 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.14 - 2026-12-13 (Phase R1 OpenRiser v5.02: 250 ms WWDT, atomic ISR handoff, GPIO EMI hardening & AD0/AD6 telemetry)
+
+- **`OpenRiser v5.02` (`firmware/riser/main.c`, `4,152 / 7,392` B RAM image; front image `30,900 / 36,864` B, `5,964` B free, `CRC32=0xAFC73B0D`):**
+  - Armed the `LPC1315` hardware windowed watchdog (`LPC_WWDT`, `12 MHz IRC / 4 = 3 MHz`, `TC = 750,000` = `250 ms` reset timeout) fed once per `~5.5 ms` control pass, ensuring fail-safe reset (`PIO0_17` HIGH / output OFF) on any firmware lockup.
+  - Added atomic `UART_IRQHandler` ↔ main-loop handoff: IRQ-guarded snapshot of `s_cal` (`s_cal_work`), control inputs (`s_v_set`, `s_i_set`, `s_ovp`, `s_ocp`, `s_out_req`, `s_ack_req`, `s_comm_seen`, `s_last_rx_ms`), and coherent telemetry publish (`s_status`, `s_v_act`, `s_i_act`, `s_i_signed`, `s_temp_cal`, `s_therm_pwm`) to eliminate torn 32-bit/multi-field reads.
+  - Added unused-GPIO EMI hardening matching stock `V4.06` (`PIN[0]=(1<<17)`, `DIR[0]=0x0032E3FC|(1<<1)`, `PIN[1]=0`, `DIR[1]=0x018887A1`) so floating inputs cannot pick up switching noise.
+  - Added `OBJ 0x1D` returning raw 16-bit oversampled `AD0` (`ref`) and `AD6` (`lp`, `CT16B0_MAT0` PWM loopback) readings; wired through `firmware/app/riser_link.{h,c}` into `DIAG:RISER?` (`ref=`, `lp=`).
+  - Corrected stale `64x` oversampling comment to `32x`.
+- **Live Bench Verification (CH1 on `34465A` `10A` DCI, CH2 open circuit):**
+  - Both CH1 and CH2 booted `fw=502` (`ram=1 err=0`, `rxerr=0`) with all 8/8 Sector 15 `USER` calibrations intact.
+  - CH1 `10A` CC verified at `0.100 / 1.000 / 3.000 A` (`SetErr <= 1.32 mA`, `MeasErr <= 1.32 mA`) plus live `0.200 A` OCP trip (`QUES=0x020`, `DMM=0.12 mA`) and clean `OUTP:PROT:CLE`.
+  - Characterized `AD0`/`AD6`: across `0..42 V` (CH2) and `0..3 A` (CH1), `AD0` stayed flat within `±34..68 ppm` (`CH1 ref=58344`, `CH2 ref=58268`, `~0.890 * VDDA`) and `AD6` stayed flat within `±20 ppm` (`CH1 lp=50291`, `CH2 lp=50323`, `~0.768 * VDDA`). During cold-boot warm-up (`0..20 s`), `AD6` remained ratiometric (`±1` count) while `AD0` rose `+0.08%` (`58296 -> 58334`) as `VDDA` warmed.
+  - Passed Shelly cold power-cycle + `20 s` WWDT soak (`80×` WDT timeout, `0` resets, `rxerr=0`).
+- **Files Updated:**
+  - `firmware/riser/main.c`, `firmware/app/riser_link.h`, `firmware/app/riser_link.c`, `firmware/app/scpi.c`
+
 ## 0.0.13 - 2026-12-13 (0.4.2-ate OVP+OCP flush fix, SYST:NOM?, MEAS:BOTH? & SCPI migration report)
 
 - **Firmware `0.4.2-ate` (`30,656 / 36,864` B, `6,208` B free, zero warnings, flashed & live-verified `CRC32=0x4734B95A`):**

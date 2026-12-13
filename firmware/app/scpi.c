@@ -672,6 +672,8 @@ static void exec_one(char *cmd) {
                 else                { usb_cdc_put_u32((uint32_t)t.i_signed); }
                 usb_cdc_puts(" temp=");  usb_cdc_put_u32(t.temp_cal);
                 usb_cdc_puts(" tpwm=");  usb_cdc_put_u32(t.therm_pwm);
+                usb_cdc_puts(" ref=");   usb_cdc_put_u32(t.ref_os16);
+                usb_cdc_puts(" lp=");    usb_cdc_put_u32(t.loop_os16);
             }
             usb_cdc_puts("\r\n");
         }

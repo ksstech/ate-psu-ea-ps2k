@@ -28,6 +28,8 @@ typedef struct {
 typedef struct {
     uint16_t v_os16;
     uint16_t i_os16;
+    uint16_t ref_os16;
+    uint16_t loop_os16;
     int32_t  i_signed;
     uint16_t temp_cal;
     uint16_t therm_pwm;
