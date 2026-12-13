@@ -2,6 +2,19 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.23 - 2026-12-13 (Audit Round 3 Sign-Off Polish: Front 0.5.3 — N1/N2/N3 fixes, N7 cold-ambient analysis, N9/N11 versioned scope figures, N10/N8/N12/N14 docs)
+
+- **`N1` (`tools/cal_voltage_dmm.py`):** Linear calibration mode now explicitly writes `CAL:QUAD 0,0` so previously active quadratic bow coefficients are never double-applied; added `N1` regression case to `--self-test` (`VSET err=0 vs stale-k2 24`, `VACT err=1.0 vs stale-k2 24.0`, `SELF-TEST PASS!`).
+- **`N2` (`firmware/app/nvm_store.{h,c}`, `firmware/app/scpi.c`):** Added `nvm_commit_cal_ch(ch)` and scoped `CAL:DEF` to commit only `s_sel_ch`, preventing `CAL:DEF` on one channel from persisting uncommitted trial calibration on the other.
+- **`N3` (`firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`):** Changed `psu_set_output()` to return `bool`; `OUTP` / `OUTP:ALL` now queue `-221,"Settings conflict"` when refused due to a latched fault. Live-verified on `Front 0.5.3` (`32,144 / 36,864` B, `4,720` B free, `CRC32=0x48EFDDE5`, zero warnings): refused `OUTP ON` while OPP latched returned `-221,"Settings conflict"`, followed by `OUTP:PROT:CLE;*OPC?;OUTP ON` → `0,"No error"` & `OUTP?=1`.
+- **`N7` / `N9` / `N10` / `N11` / `N8` / `N12` / `N14` (`docs/stage3-bench-verification.md`, `docs/figures/`, `README.md`):**
+  - Re-captured clean `STOP` `20 ms/div` `H2` turn-on trace on Rigol MHO98 (`Vmin = -100.0 mV`, `Vmax = 4.8317 V`, smooth monotonic rise) and committed both `docs/figures/scope_h2_pwm12_turnon.png` and `docs/figures/scope_m7_slew_5msdiv.png` under version control.
+  - Documented `N7` cold-ambient NTC margin (`0 °C` `[I]`: `os16 ≈ 54,900–56,200`, `~7,800–9,100` counts below `64,000`), `N10` resident `updater 0.2.0` provenance (`98d1d69`), `N8` peak-latch sampling window, `N12` guarded test hooks, and `N14` `VOLT:SLEW` suffix.
+- **Files Added / Updated:**
+  - `firmware/app/nvm_store.{h,c}`, `firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`
+  - `tools/cal_voltage_dmm.py`, `docs/figures/scope_h2_pwm12_turnon.png`, `docs/figures/scope_m7_slew_5msdiv.png`
+  - `docs/stage3-bench-verification.md`, `README.md`, `CHANGELOG.md`
+
 ## 0.0.22 - 2026-12-13 (Audit Increment 4: Final Release Front 0.5.2 + OpenRiser v5.07, D1–D18 doc reconciliation & NIT cleanup)
 
 - **Final Production Release (`SYST:FW:VER? -> 0.5.2,5.07,5.07,0.2.0`):**

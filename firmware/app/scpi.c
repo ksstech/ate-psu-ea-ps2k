@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR     "0.5.2"
+#define FW_VERSION_STR     "0.5.3"
 #define FWUP_TOKEN         "A55A1234"
 #define CAL_SEC_PIN        "2342"
 #define CAL_SEC_TIMEOUT_MS 300000U // Auto-relock CAL:SEC after 5 minutes of inactivity
@@ -81,6 +81,7 @@ static const char *err_msg(int16_t e) {
         {    0, "0,\"No error\"\r\n" },
         { -100, "-100,\"Command error\"\r\n" },
         { -200, "-200,\"Execution error\"\r\n" },
+        { -221, "-221,\"Settings conflict\"\r\n" },
         { -222, "-222,\"Data out of range\"\r\n" },
         { -300, "-300,\"Device-specific error\"\r\n" },
         { -310, "-310,\"System error\"\r\n" },
@@ -473,7 +474,7 @@ static void exec_one(char *cmd) {
         bool on = false;
         if (!parse_bool_arg(arg, &on)) { err_push(-100); return; }
         g_remote = true;
-        psu_set_output(s_sel_ch, on);
+        if (!psu_set_output(s_sel_ch, on)) err_push(-221); // N3: report refused ON while fault latched
         return;
     }
     if (ieq(cmd, "OUTP:ALL?") || ieq(cmd, "OUTPUT:ALL?")) {
@@ -485,8 +486,9 @@ static void exec_one(char *cmd) {
         bool on = false;
         if (!parse_bool_arg(arg, &on)) { err_push(-100); return; }
         g_remote = true;
-        psu_set_output(0, on);
-        psu_set_output(1, on);
+        bool ok0 = psu_set_output(0, on);
+        bool ok1 = psu_set_output(1, on);
+        if (!ok0 || !ok1) err_push(-221);
         return;
     }
     if (ieq(cmd, "OUTP:TRAC?") || ieq(cmd, "OUTP:TRAC:STAT?") || ieq(cmd, "OUTPUT:TRACK?")) {
@@ -837,7 +839,8 @@ static void exec_one(char *cmd) {
         memset(g_cal_work.cal[s_sel_ch], 0, sizeof(g_cal_work.cal[s_sel_ch]));
         g_cal_work.cal_k2[s_sel_ch][0] = 0;
         g_cal_work.cal_k2[s_sel_ch][1] = 0;
-        nvm_commit_cal();
+        // N2: commit ONLY the selected channel so CAL:DEF cannot persist uncommitted cal on the other channel
+        nvm_commit_cal_ch(s_sel_ch);
         if (!riser_reset_factory_cal(s_sel_ch) || !nvm_save()) err_push(-200);
         return;
     }

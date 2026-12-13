@@ -114,6 +114,24 @@ def run_self_test() -> int:
         raise RuntimeError("VSET quadratic self-test failed")
     if not (abs(k2a - true_k2_a) <= 2 and max_q_a <= 1.0):
         raise RuntimeError("VACT quadratic self-test failed")
+
+    # N1 regression test: linear refit on a linear plant when active riser has stale k2_old != 0
+    k2s_old, k2a_old = 40, -40
+    duties_lin_plant = [((int(round(vt)) * true_g_s + 32768) >> 16) + true_o_s for vt in v_true]
+    os16_lin_plant = [float(int(round((vt - true_o_a) * 131072.0 / true_g_a))) for vt in v_true]
+    v_lin_plant = [float(((int(o16) * true_g_a + 65536) >> 17) + true_o_a) for o16 in os16_lin_plant]
+    # Simulate measuring with active k2_old -> true duty includes quad_bow_c(vt, k2s_old)
+    slope_s, int_s = ols_fit(v_true, [float(d) for d in duties_lin_plant])
+    gs_l, os_l = int(round(slope_s * 65536.0)), int(round(int_s))
+    slope_a, int_a = ols_fit(os16_lin_plant, v_lin_plant)
+    ga_l, oa_l = int(round(slope_a * 131072.0)), int(round(int_a))
+    max_lin_s_ok  = max(abs((((int(round(vt)) * gs_l + 32768) >> 16) + os_l) - d) for vt, d in zip(v_true, duties_lin_plant))
+    max_lin_s_dbl = max(abs((((int(round(vt)) * gs_l + 32768) >> 16) + os_l + quad_bow_c(int(round(vt)), k2s_old)) - d) for vt, d in zip(v_true, duties_lin_plant))
+    max_lin_a_ok  = max(abs((((int(o16) * ga_l + 65536) >> 17) + oa_l) - vt) for o16, vt in zip(os16_lin_plant, v_lin_plant))
+    max_lin_a_dbl = max(abs(((((int(o16) * ga_l + 65536) >> 17) + oa_l) + quad_bow_c(((int(o16) * ga_l + 65536) >> 17) + oa_l, k2a_old)) - vt) for o16, vt in zip(os16_lin_plant, v_lin_plant))
+    print(f"N1 linear-from-k2 check: VSET err={max_lin_s_ok} (vs stale-k2 {max_lin_s_dbl}), VACT err={max_lin_a_ok:.1f} (vs stale-k2 {max_lin_a_dbl:.1f})")
+    if not (max_lin_s_ok <= 1 and max_lin_s_dbl >= 20 and max_lin_a_ok <= 1.0 and max_lin_a_dbl >= 20.0):
+        raise RuntimeError("N1 linear-from-k2 self-test failed")
     print("SELF-TEST PASS!")
     return 0
 
@@ -283,9 +301,9 @@ def main() -> int:
         p.check_no_err("set VSET")
         p.write(f"CAL:COEF VACT,{new_g_vact},{new_o_vact}")
         p.check_no_err("set VACT")
-        if args.quadratic:
-            p.write(f"CAL:QUAD {new_k2_vset},{new_k2_vact}")
-            p.check_no_err("set QUAD")
+        # Always write CAL:QUAD (0,0 in linear mode) so active k2 is never double-applied (N1)
+        p.write(f"CAL:QUAD {new_k2_vset},{new_k2_vact}")
+        p.check_no_err("set QUAD")
 
         # Optional zero-load IACT offset trim on --channel ONLY (M8: refuse overwriting USER IACT unless forced)
         if args.zero_current:

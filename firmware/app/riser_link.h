@@ -105,7 +105,7 @@ void     psu_set_ovp_raw(uint8_t ch, uint16_t raw);
 void     psu_set_ocp_raw(uint8_t ch, uint16_t raw);
 bool     psu_set_v_slew(uint8_t ch, uint16_t cps);
 bool     psu_set_p_soft(uint8_t ch, uint16_t p_raw);
-void     psu_set_output(uint8_t ch, bool on);
+bool     psu_set_output(uint8_t ch, bool on);
 void     psu_ack_alarms(uint8_t ch);
 void     psu_set_tracking(bool on);
 bool     psu_nvm_save_settings(void);

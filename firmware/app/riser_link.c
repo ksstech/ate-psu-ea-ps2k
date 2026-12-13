@@ -652,16 +652,17 @@ static bool ch_has_fault(uint8_t ch) {
            ((c->extra & (REXTRA_SYNC_REQ | REXTRA_COMM_LOST)) != 0U);
 }
 
-void psu_set_output(uint8_t ch, bool on) {
-    if (ch > 1) return;
+bool psu_set_output(uint8_t ch, bool on) {
+    if (ch > 1) return false;
     if (g_tracking) {
-        if (on && (ch_has_fault(0) || ch_has_fault(1))) return;
+        if (on && (ch_has_fault(0) || ch_has_fault(1))) return false;
         g_ch[0].out_req = on;
         g_ch[1].out_req = on;
-        return;
+        return true;
     }
-    if (on && ch_has_fault(ch)) return;
+    if (on && ch_has_fault(ch)) return false;
     g_ch[ch].out_req = on;
+    return true;
 }
 
 void psu_ack_alarms(uint8_t ch) {

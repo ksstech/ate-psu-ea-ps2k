@@ -44,6 +44,7 @@ extern uint32_t       g_nvm_slot;
 
 void nvm_init(void);
 void nvm_commit_cal(void);
+void nvm_commit_cal_ch(uint8_t ch);
 bool nvm_save(void);
 void nvm_load_defaults(nvm_record_t *rec);
 

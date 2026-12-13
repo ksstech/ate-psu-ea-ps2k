@@ -77,10 +77,16 @@ void nvm_init(void) {
     memcpy(g_cal_work.cal_k2,   g_nvm.cal_k2,   sizeof(g_cal_work.cal_k2));
 }
 
+void nvm_commit_cal_ch(uint8_t ch) {
+    if (ch > 1U) return;
+    g_nvm.cal_mask[ch] = g_cal_work.cal_mask[ch];
+    memcpy(g_nvm.cal[ch],    g_cal_work.cal[ch],    sizeof(g_nvm.cal[ch]));
+    memcpy(g_nvm.cal_k2[ch], g_cal_work.cal_k2[ch], sizeof(g_nvm.cal_k2[ch]));
+}
+
 void nvm_commit_cal(void) {
-    memcpy(g_nvm.cal_mask, g_cal_work.cal_mask, sizeof(g_nvm.cal_mask));
-    memcpy(g_nvm.cal,      g_cal_work.cal,      sizeof(g_nvm.cal));
-    memcpy(g_nvm.cal_k2,   g_cal_work.cal_k2,   sizeof(g_nvm.cal_k2));
+    nvm_commit_cal_ch(0);
+    nvm_commit_cal_ch(1);
 }
 
 static uint32_t iap_locked(uint32_t cmd[5], uint32_t res[5]) {
