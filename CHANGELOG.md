@@ -2,6 +2,19 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.13 - 2026-12-13 (0.4.2-ate OVP+OCP flush fix, SYST:NOM?, MEAS:BOTH? & SCPI migration report)
+
+- **Firmware `0.4.2-ate` (`30,656 / 36,864` B, `6,208` B free, zero warnings, flashed & live-verified `CRC32=0x4734B95A`):**
+  - Fixed OVP/OCP push ordering in `firmware/app/riser_link.c` (`else if (c->ocp_dirty)` → independent `if`) so setting both `VOLT:PROT` and `CURR:PROT` alongside `OUTP ON` guarantees both protection limits reach the riser before the `0x16` frame in the same `25 ms` poll cycle.
+  - Added `SYST:NOM?` (returns `42.000,6.000,100.000` from read-only `FLASH_CAL`) and `MEAS:BOTH?` (5-field per-channel drop-in alongside 10-field `MEAS:STAT:BOTH?`) in `firmware/app/scpi.c`.
+  - Verified live on `COM17` (`SYST:NOM?`, `MEAS:BOTH?`, `MEAS:STAT:BOTH?`, chained `*CLS;INST:NSEL 1;VOLT:PROT 13.000;CURR:PROT 1.100;APPL 12.000,1.000;SYST:ERR?`, and all 8/8 `USER` calibrations surviving flash upgrade).
+- **Middleware vs. Native SCPI Comparison Report & Cross-Repo Migration Prompts:**
+  - Authored `docs/scpi-middleware-vs-native-comparison.md` comparing every command in `eez-ea-ps2k/psu_ps2k_bridge.py` (`v1.1.0`), `eezstudio/package.json` (`v1.0.38`), and `ate-pdu-ext6ch/psu_ea.c` against native PSU firmware `0.4.2-ate` under VirtualHere USB sharing (retiring the RPi5 gateway stack).
+  - Placed tailored `PROMPT_EA_NATIVE_SCPI.md` kickoff prompts in the roots of `eez-ea-ps2k`, `ate-pdu-ext6ch`, and `ate-esp-testbed`.
+- **Files Added / Updated:**
+  - `firmware/app/riser_link.c`, `firmware/app/scpi.c`
+  - `docs/scpi-middleware-vs-native-comparison.md`, `docs/stage3-bench-verification.md`
+
 ## 0.0.12 - 2026-12-13 (0.4.1-ate fast ATE SCPI queries, physical HMI fixes & full CH1/CH2 current calibration)
 
 - **Firmware `0.4.1-ate` (`30,528 / 36,864` B, `6,336` B free, zero warnings):**

@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR "0.4.1-ate"
+#define FW_VERSION_STR "0.4.2-ate"
 #define FWUP_TOKEN     "A55A1234"
 #define CAL_SEC_PIN    "2342"
 
@@ -312,6 +312,12 @@ static void exec_one(char *cmd) {
         usb_cdc_puts("1999.0\r\n");
         return;
     }
+    if (ieq(cmd, "SYST:NOM?") || ieq(cmd, "SYSTEM:NOMINAL?")) {
+        put_milli(g_psu_id.nom_mv); usb_cdc_puts(",");
+        put_milli(g_psu_id.nom_ma); usb_cdc_puts(",");
+        put_milli(g_psu_id.nom_mw); usb_cdc_puts("\r\n");
+        return;
+    }
     if (ieq(cmd, "SYST:REM") || ieq(cmd, "SYSTEM:REMOTE")) {
         g_remote = true; g_rwl = false; return;
     }
@@ -475,6 +481,13 @@ static void exec_one(char *cmd) {
     // --- Measurements & Questionable Status ---
     if (ieq(cmd, "MEAS:ALL?") || ieq(cmd, "MEASURE:ALL?")) {
         emit_meas_stat_ch(s_sel_ch, false);
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "MEAS:BOTH?")) {
+        emit_meas_stat_ch(0, false);
+        usb_cdc_puts("|");
+        emit_meas_stat_ch(1, false);
         usb_cdc_puts("\r\n");
         return;
     }

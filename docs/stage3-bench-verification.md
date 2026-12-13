@@ -1,7 +1,7 @@
 # Stage 3 Implementation & Live Bench Verification Report
 
 **Target Unit:** EA Elektro-Automatik `PS 2342-06B` (Art. `39200120`, S/N `2818700657`, Dual `0–42 V / 6 A / 100 W`)  
-**Firmware Version:** `EA-Open,PS 2342-06B,2818700657,0.4.1-ate` (Front `LPC1752`) + `OpenRiser v5.01` (`fw=501`, RAM-booted on both `LPC1315` risers)  
+**Firmware Version:** `EA-Open,PS 2342-06B,2818700657,0.4.2-ate` (Front `LPC1752`) + `OpenRiser v5.01` (`fw=501`, RAM-booted on both `LPC1315` risers)  
 **Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`, wired to `OUT1`) and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
 
 ---
@@ -13,7 +13,7 @@ All three MCUs remain 100% reversible to stock (`V3.02` + `V4.06`): factory boot
 | MCU / Region | Address | Size | Used | Free | Role |
 |---|---|---:|---:|---:|---|
 | Front `LPC1752` Bootloader (S0–S1) | `0x0000..0x1FFF` | `8,192` B | `7,776` B | — | **Stock `PS2000T` USB MSC (untouched, read-only)** |
-| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`30,528` B** | **`6,336` B** | Bare-metal SCPI-99 + ATE fast queries + embedded `riser_open.bin` |
+| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`30,656` B** | **`6,208` B** | Bare-metal SCPI-99 + ATE fast queries + embedded `riser_open.bin` |
 | Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | `9,764` B | `2,524` B | Hands-free USB CDC IAP updater (`UPD1` magic, S2–S10 only) |
 | Front `LPC1752` Factory Cal (S14) | `0xE000..0xEFFF` | `4,096` B | `288` B | — | **Stock `FLASH_CAL` (untouched, read-only)** |
 | Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 user settings (`*SAV`/`*RCL`) + `CAL` overlays |
@@ -113,10 +113,10 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 ## 4. Native SCPI-99 Command Quick Reference (`115200 8N1` / USB CDC)
 
 - **IEEE 488.2:** `*IDN?`, `*RST`, `*CLS`, `*ESR?`, `*STB?`, `*OPC`, `*OPC?`, `*SAV 0`, `*RCL 0`
-- **System:** `SYST:ERR?`, `SYST:VERS?`, `SYST:REM`, `SYST:LOC`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `SYST:REBOOT`, `SYST:FWUP:ENTER A55A1234`
+- **System:** `SYST:ERR?`, `SYST:VERS?`, `SYST:NOM?`, `SYST:REM`, `SYST:LOC`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `SYST:REBOOT`, `SYST:FWUP:ENTER A55A1234`
 - **Channel & Output:** `INST:NSEL <1|2>`, `INST:NSEL?`, `INST:SEL <OUT1|OUT2>`, `OUTP <ON|OFF|1|0>`, `OUTP?`, `OUTP:TRAC <ON|OFF>`, `OUTP:TRAC?`, `OUTP:PROT:CLE`
 - **Setpoints & Protections:** `VOLT <V>`, `VOLT?`, `CURR <A>`, `CURR?`, `APPL <V>[,<A>]`, `APPL?`, `VOLT:PROT <V>`, `VOLT:PROT?`, `CURR:PROT <A>`, `CURR:PROT?`
-- **Measurements & Fast ATE Snapshots:** `MEAS:VOLT?`, `MEAS:CURR?`, `MEAS:POW?`, `MEAS:ALL?`, `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?`, `STAT:QUES:COND?`
+- **Measurements & Fast ATE Snapshots:** `MEAS:VOLT?`, `MEAS:CURR?`, `MEAS:POW?`, `MEAS:ALL?`, `MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?`, `STAT:QUES:COND?`
 - **Guarded Calibration (`PIN = 2342`):**
   - `CAL:SEC:STAT?` / `CAL:SEC:STAT OFF,2342` / `CAL:SEC:STAT ON`
   - `CAL:RAW?` -> `v_os16,i_os16,v_act_raw,i_signed_raw,v_set_raw,i_set_raw`
@@ -128,7 +128,5 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 
 ---
 
-## 5. ATE / RPi5 Bridge Cutover & Optional Enhancements
-1. **Direct USB SCPI:** Connect any SCPI client directly to `COM17` (Windows) or `/dev/ate-psu-ps2k` (Linux) — no bridge required.
-2. **RPi5 TCP Bridge (`192.168.1.6:5025`) for `ate-pdu-ext6ch`:** Copy `tools/psu_scpi_driver.py` into `eez-ea-ps2k` and swap `from psu_ps2k_driver import EaPs2k` → `from psu_scpi_driver import EaPs2kScpi as EaPs2k` in `psu_ps2k_bridge.py` to keep `ate-pdu-ext6ch` working over Wi-Fi/TCP with zero ESP32 changes (live-verified via `python tools/psu_scpi_driver.py --self-test-live`).
-3. **Optional Future Enhancements (`6,336` B Front Flash Free):** Second-order quadratic bow trim (for `< 3 mV` voltage linearity across `0.5–42 V`), front-panel OVP/OCP edit menu, or optional `SYST:PON:REC` auto-recall on boot.
+## 5. Direct Native SCPI Migration (VirtualHere USB Sharing — Zero RPi5 Gateway)
+The EA-PS 2342-06B connects to the RPi5 USB port and is shared over LAN via **VirtualHere** (retiring the old RPi5 `psu_ps2k_bridge.py` / `psu_ps2k_driver.py` gateway stack completely). Full SCPI diff and client migration checklists are in [scpi-middleware-vs-native-comparison.md](scpi-middleware-vs-native-comparison.md), and kickoff prompts (`PROMPT_EA_NATIVE_SCPI.md`) have been placed in the roots of `eez-ea-ps2k`, `ate-pdu-ext6ch`, and `ate-esp-testbed`.

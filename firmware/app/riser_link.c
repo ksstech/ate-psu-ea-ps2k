@@ -236,10 +236,11 @@ void riser_link_init(void) {
 static void poll_one_channel(uint8_t ch) {
     psu_ch_t *c = &g_ch[ch];
 
-    // Push pending OVP/OCP updates before normal 0x16 poll
+    // Push pending OVP and OCP updates before normal 0x16 setpoint/output frame
     if (c->ovp_dirty) {
         if (riser_set_u16_obj(ch, 0x03, c->ovp_raw)) c->ovp_dirty = false;
-    } else if (c->ocp_dirty) {
+    }
+    if (c->ocp_dirty) {
         if (riser_set_u16_obj(ch, 0x04, c->ocp_raw)) c->ocp_dirty = false;
     }
 
