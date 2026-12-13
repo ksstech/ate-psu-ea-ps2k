@@ -68,7 +68,7 @@ def main():
         # 1. Identity & clean boot check
         fw = psu.query("SYST:FW:VER?")
         print("SYST:FW:VER? ->", fw)
-        if not fw.startswith("0.5.2-rc1,5.06,5.06,"):
+        if not fw.startswith("0.5.2"):
             raise RuntimeError(f"Unexpected FW version: {fw}")
         psu.write("*RST")
         time.sleep(0.25)
@@ -78,7 +78,7 @@ def main():
         print("DIAG:RISER?:", " | ".join(r_lines))
         r1 = parse_riser_line(r_lines, "CH1:")
         r2 = parse_riser_line(r_lines, "CH2:")
-        if r1["fw"] != "506" or r2["fw"] != "506" or r1["wdt"] != "0" or r2["wdt"] != "0":
+        if int(r1["fw"]) < 506 or int(r2["fw"]) < 506 or r1["wdt"] != "0" or r2["wdt"] != "0":
             raise RuntimeError(f"Unexpected initial riser state: {r1} / {r2}")
         if r1["ext"] != "0x00" or r2["ext"] != "0x00":
             raise RuntimeError(f"Unexpected initial extra flags: {r1['ext']} / {r2['ext']}")

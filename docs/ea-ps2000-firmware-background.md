@@ -129,9 +129,8 @@ The **only** public open-source firmware replacement for the EA-PS 2000 B series
   2. Hold **`Ch1 Preset` + `Ch1 On/Off`** while turning mains power ON.
   3. The front-panel bootloader mounts as a USB mass-storage volume **`PS2000T`** containing **`firmware.bin`**.
   4. Back up the stock `firmware.bin` before making any change. Deleting and copying a new `firmware.bin` flashes the front-panel MCU.
-- **Non-Destructive Riser RAM-Boot Architecture:**
-  - Rather than overwriting factory flash on the `LPC1315` riser boards, `ps2k-front` places the risers into NXP UART ISP mode at boot and loads `ps2k-riser` directly into **riser SRAM** and executes it.
-  - Restoring the backed-up stock `firmware.bin` to `PS2000T` immediately reverts the entire power supply (front panel + both risers) to 100% factory firmware.
+- **Riser Firmware Architecture (Historical `UE` Note):**
+  - Upstream `UnifiedEngineering` RAM-boots `ps2k-riser` into SRAM via UART ISP. In **this project (`>= 0.5.0`)**, `OpenRiser` is flashed permanently into `LPC1315` internal Flash (`NO CRP` enforced) via the `0xB000` updater; reverting to 100% factory firmware uses `tools/flash_riser.py` (`backups/riser_ch{1,2}_flash_32k.bin`) plus `tools/flash_front.py` (`backups/ps2342-06b_v3.02_stock.bin`), as `PS2000T` alone reverts only the front MCU.
 - **Implemented Features:**
   - FreeRTOS front-panel architecture, SPI HT1621 LCD glyph/7-segment rendering, key matrix + rotary encoder handling with acceleration, tracking mode, preset display, dynamic setpoint display while turning knobs.
   - Front↔riser UART communication (setpoints, queries, readbacks).
@@ -198,9 +197,9 @@ When analyzing a backed-up `firmware.bin` (expected plain ARM Cortex-M3 / Thumb-
 | Official Object List (DE/EN) | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\docs\object_list_ps2000b_de_en.pdf` | All 16 published objects (`0..72`) |
 | Python Binary Driver | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\psu_ps2k_driver.py` | Complete working binary protocol implementation |
 | TCP/SCPI-style Bridge | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\psu_ps2k_bridge.py` | v1.1.0 command set expected by `ate-pdu-ext6ch` & EEZ Studio |
-| ATE PDU EA Client | `C:\Users\andre\DevSpace\z-projects\ate-psu-ext6ch\firmware\components\psu_ea\psu_ea.c` | Live consumer of `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?` |
-| ATE PDU Common Ground Design | `C:\Users\andre\DevSpace\z-projects\ate-psu-ext6ch\docs\common-ground-reference-design.md` | C-1 R4 star-bar wiring to EA Out1/Out2/Out3 |
-| ATE PDU Ground Domain Review | `C:\Users\andre\DevSpace\z-projects\ate-psu-ext6ch\docs\review\ina3221-ground-domains-review.html` | §7.2 PSU grounding, §10 open check #2 (EA USB GND vs Out−) |
+| ATE PDU EA Client | `C:\Users\andre\DevSpace\z-projects\ate-pdu-ext6ch\firmware\components\psu_ea\psu_ea.c` | Live consumer of `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?` |
+| ATE PDU Common Ground Design | `C:\Users\andre\DevSpace\z-projects\ate-pdu-ext6ch\docs\common-ground-reference-design.md` | C-1 R4 star-bar wiring to EA Out1/Out2/Out3 |
+| ATE PDU Ground Domain Review | `C:\Users\andre\DevSpace\z-projects\ate-pdu-ext6ch\docs\review\ina3221-ground-domains-review.html` | §7.2 PSU grounding, §10 open check #2 (EA USB GND vs Out−) |
 
 ### 6.2 Public / External Resources
 
@@ -211,7 +210,7 @@ When analyzing a backed-up `firmware.bin` (expected plain ARM Cortex-M3 / Thumb-
 | Wittrup `EA-PS2000B` | https://github.com/wittrup/EA-PS2000B | Windows GUI, web dashboard, CSV logger |
 | `th0mas-tt/EA_PS2342_10B_PowerSupplyControl` | GitHub (`th0mas-tt/EA_PS2342_10B_PowerSupplyControl`) | Triple-model control reference |
 | NXP UM10360 (`LPC175x/6x` User Manual) | https://www.nxp.com (search `UM10360`) | Front-panel MCU (`LPC1752`) memory map, registers, USB, ISP, CRP |
-| NXP UM10462 (`LPC1315/16/17/45/46/47` User Manual) | https://www.nxp.com (search `UM10462`) | Riser MCU (`LPC1315`) UART ISP commands, ADC, PWM, EEPROM |
+| NXP UM10524 (`LPC1315/16/17/45/46/47` User Manual) [I] | https://www.nxp.com (search `UM10524`) | Riser MCU (`LPC1315`) UART ISP commands, ADC, PWM, EEPROM |
 | CMSIS SVD Files (`cmsis-svd`) | https://github.com/cmsis-svd/cmsis-svd-data | Peripheral register definitions for Ghidra `SVD-Loader` |
 | Ghidra SRE Suite | https://github.com/NationalSecurityAgency/ghidra | Disassembly & decompilation of ARM Cortex-M3 `firmware.bin` |
 | EA / Tektronix Support | `ea1974@elektroautomatik.de` / https://www.tek.com | Official support contact (historically responsive to schematic/service inquiries with model + S/N) |

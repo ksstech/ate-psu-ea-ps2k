@@ -1,8 +1,8 @@
 # Stage 3 Implementation & Live Bench Verification Report
 
 **Target Unit:** EA Elektro-Automatik `PS 2342-06B` (Art. `39200120`, S/N `2818700657`, Dual `0–42 V / 6 A / 100 W`)  
-**Firmware Versions (`SYST:FW:VER?`):** `0.5.1,5.05,5.05,0.2.0` — Front `0.5.1` (`LPC1752`), CH1 & CH2 `OpenRiser v5.05` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.0` (`0xB000`)  
-**Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`) and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
+**Firmware Versions (`SYST:FW:VER?`):** `0.5.2,5.07,5.07,0.2.0` — Front `0.5.2` (`LPC1752`), CH1 & CH2 `OpenRiser v5.07` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.0` (`0xB000`)  
+**Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`), Rigol `MHO98` oscilloscope (`192.168.1.54:5555`, S/N `MHO9A27AM00026`), and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
 
 ---
 
@@ -13,16 +13,16 @@ All three MCUs remain 100% reversible to stock (`V3.02` + `V4.06`): factory fron
 | MCU / Region | Address | Size | Used | Free | Role |
 |---|---|---:|---:|---:|---|
 | Front `LPC1752` Bootloader (S0–S1) | `0x0000..0x1FFF` | `8,192` B | `7,776` B | — | **Stock `PS2000T` USB MSC (untouched, read-only)** |
-| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`29,492` B** | **`7,372` B** | Slim Flash-boot SCPI-99 + ATE fast queries + HMI (`0.5.1`) |
+| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`32,032` B** | **`4,832` B** | Native SCPI-style subset + non-blocking USB TX + ATE fast queries + HMI (`0.5.2`) |
 | Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | **`11,968` B** | **`320` B** | Combined Front + selective CH1/CH2 Riser ISP updater (`0.2.0`, `UPD1`) |
 | Front `LPC1752` Factory Cal (S14) | `0xE000..0xEFFF` | `4,096` B | `288` B | — | **Stock `FLASH_CAL` (untouched, read-only)** |
-| Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 persistent settings (`*SAV`/`*RCL`, long-press `PRESET`) + `CAL`/`QUAD` overlays |
-| Riser `LPC1315` Flash (`CH1` & `CH2`, S0–S7) | `0x0000..0x7FFF` | `32,768` B | **`5,888` B** | **`26,880` B** | Permanent `OpenRiser v5.05` (`NO CRP`, `< 360 ms` cold boot) |
+| Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 persistent settings (`*SAV`/`*RCL`, long-press `PRESET`) + committed `CAL`/`QUAD` overlays *(M12 accepted trade-off: single-sector ~100 ms wrap erase every 16 saves; power loss during erase falls back safely to factory cal + defaults)* |
+| Riser `LPC1315` Flash (`CH1` & `CH2`, S0–S7) | `0x0000..0x7FFF` | `32,768` B | **`6,656` B** | **`26,112` B** | Permanent `OpenRiser v5.07` (`NO CRP`, `< 360 ms` cold boot) |
 
 ### Safety & Recovery Guarantees
-- **Front-panel Watchdog & Crash Auto-Recovery:** `4.0 s` `LPC_WWDT` + `HardFault`/boot-fail counter automatically drops into the `0xB000` Resident Updater if an application ever faults or fails to run `>= 2 s`.
-- **Riser Hardware Watchdog (`250 ms` `LPC_WWDT`) + `WDTOF` Flag:** Forces safe hardware reset (`PIO0_17` HIGH / output OFF) on any lockup and surfaces `wdt=1` in `DIAG:RISER?` if a watchdog timeout ever occurred.
-- **Preserved Stock Power-Stage Protections (`firmware/riser/main.c`):** OVP (including output-OFF back-feed), OCP, `500 ms` OPP (`120 W`), hysteresis OTP (`< 0x3300` trip / `> 0x3A00` clear), **`PIO0_13` piecewise-linear thermal PWM curve (`0x1C50`)**, `PIO0_8` aux PWM (`OBJ 0F`), `V_set == 0` hardware output disable (`PIO0_17`), live-condition alarm-ack gate, and `1.5 s` comms watchdog.
+- **Front-panel Watchdog & Crash Auto-Recovery:** `4.0 s` `LPC_WWDT` + `HardFault`/boot-fail counter automatically drops into the `0xB000` Resident Updater if an application ever faults or fails to run `>= 2 s`. Empirically verified (`L6`): any AC power-off `>= 1.0 s` clears `LPC_RTC->GPREG` and cold-boots the normal application cleanly.
+- **Riser Hardware Watchdog (`250 ms` `LPC_WWDT`) & Boot/Comm-Loss Interlock (`H1`, `M1`):** On any riser reset or `> 1.5 s` comms loss (after link active), the riser forces `PIO0_17` HIGH (output OFF) and latches `REXTRA_SYNC_REQ` / `REXTRA_COMM_LOST` in `0x17` byte 6; OpenFront clears `out_req`, re-syncs all OVP/OCP/USER cal/QUAD/slew/power-limit state, raises `-310,"System error"`, and displays `"rIS rSt "` or `"COmm Err"` until `OUTP:PROT:CLE` / front `ON/OFF`.
+- **Power-Stage Protections (`firmware/riser/main.c`):** Preserved stock protections: OVP (including output-OFF back-feed), OCP, hysteresis OTP (`< 0x3300` trip / `> 0x3A00` clear), **`PIO0_13` piecewise-linear thermal PWM curve (`0x1C50`)**, `PIO0_8` aux PWM (`OBJ 0F`), `V_set == 0` hardware output disable (`PIO0_17`), and live-condition alarm-ack gate. OpenRiser enhancements: deterministic `500 ms` OPP debounce (`120 W`, refining stock's 500-pass counter), `1.5 s` latched comms watchdog (`M1`), and `AD7` NTC open/short plausibility fault (`L1`).
 - **1-Step Stock Rollback:** Run `tools/flash_riser.py --ch 2 --no-reboot backups/riser_ch2_flash_32k.bin`, `--ch 1 --no-reboot backups/riser_ch1_flash_32k.bin`, and `tools/flash_front.py backups/ps2342-06b_v3.02_stock.bin` (or hold `CH1 ON/OFF` + `CH1 PRESET` on power-on for stock `PS2000T` USB MSC).
 
 ---
@@ -158,11 +158,13 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 
 ---
 
-## 4. Native SCPI-99 Command Quick Reference (`115200 8N1` / USB CDC)
+## 4. Native SCPI-Style Subset Command Quick Reference (`115200 8N1` / USB CDC)
 
-- **IEEE 488.2:** `*IDN?`, `*RST`, `*CLS`, `*ESR?`, `*STB?`, `*OPC`, `*OPC?`, `*SAV 0`, `*RCL 0`
-- **System:** `SYST:ERR?`, `SYST:VERS?`, `SYST:NOM?`, `SYST:FW:VER?` (`<front>,<ch1>,<ch2>,<updater>`), `SYST:REM`, `SYST:LOC`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `SYST:REBOOT`, `SYST:FWUP:ENTER A55A1234`
-- **Channel & Output:** `INST:NSEL <1|2>`, `INST:NSEL?`, `INST:SEL <OUT1|OUT2>`, `OUTP <ON|OFF|1|0>`, `OUTP?`, `OUTP:ALL <ON|OFF|1|0>`, `OUTP:ALL?`, `OUTP:TRAC <ON|OFF>`, `OUTP:TRAC?`, `OUTP:PROT:CLE`
+*(IEEE 488.2 / SCPI-99 subset; `*ESE`, `*SRE`, and `*TST?` are not implemented.)*
+
+- **IEEE 488.2:** `*IDN?`, `*RST`, `*CLS`, `*ESR?`, `*STB?`, `*WAI`, `*OPC`, `*OPC?`, `*SAV` / `*RCL` *(single-slot Sector 15; optional slot argument ignored)*
+- **System:** `SYST:ERR?` (8-deep FIFO with `-350` overflow & `-363` line overrun), `SYST:VERS?`, `SYST:NOM?`, `SYST:FW:VER?` (`<front>,<ch1>,<ch2>,<updater>`), `SYST:REM`, `SYST:LOC`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `SYST:REBOOT`, `SYST:FWUP:ENTER A55A1234`
+- **Channel & Output:** `INST:NSEL <1|2>`, `INST:NSEL?`, `INST:SEL <CH1|CH2|OUT1|OUT2|OUTP1|OUTP2>`, `INST?` / `INST:SEL?`, `OUTP <ON|OFF|1|0>`, `OUTP?`, `OUTP:ALL <ON|OFF|1|0>`, `OUTP:ALL?`, `OUTP:TRAC <ON|OFF>`, `OUTP:TRAC?`, `OUTP:PROT:CLE`
 - **Setpoints & Protections:** `VOLT <V>`, `VOLT?`, `VOLT:SLEW <V/s>`, `VOLT:SLEW?`, `CURR <A>`, `CURR?`, `POW:LIM <W>`, `POW:LIM?`, `APPL <V>[,<A>]`, `APPL?`, `VOLT:PROT <V>`, `VOLT:PROT?`, `CURR:PROT <A>`, `CURR:PROT?`
 - **Measurements & Fast ATE Snapshots:** `MEAS:VOLT?`, `MEAS:CURR?`, `MEAS:POW?`, `MEAS:TEMP?` (raw calibrated NTC counts: `< 13056` OTP trip, `> 14848` clear), `MEAS:VOLT:MIN?`, `MEAS:CURR:PEAK?`, `MEAS:PEAK?`, `MEAS:PEAK:CLE`, `MEAS:ALL?`, `MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?`, `STAT:QUES:COND?`
 - **Guarded Calibration (`PIN = 2342`):**

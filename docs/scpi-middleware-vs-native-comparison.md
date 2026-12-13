@@ -1,12 +1,12 @@
-# Comprehensive SCPI Comparison & Migration Report: RPi5 Middleware vs. Native PSU Firmware (`0.4.2-ate`)
+# Comprehensive SCPI Comparison & Migration Report: RPi5 Middleware vs. Native PSU Firmware (`0.5.2`)
 
-**Purpose:** Exhaustive, source-verified comparison between the emulated TCP/SCPI protocol implemented in the RPi5 middleware (`eez-ea-ps2k/psu_ps2k_bridge.py` v1.1.0) and the native USB CDC SCPI-99 firmware now running directly inside the EA-PS 2342-06B (`firmware/app/scpi.c` v`0.4.2-ate`), detailing every syntactic, semantic, transport, and behavioral difference required to retire the RPi5 middleware and upgrade both **`ate-pdu-ext6ch`** and **`eez-ea-ps2k` (EEZ Studio)** to communicate directly with the PSU.
+**Purpose:** Exhaustive, source-verified comparison between the emulated TCP/SCPI protocol implemented in the RPi5 middleware (`eez-ea-ps2k/psu_ps2k_bridge.py` v1.1.0) and the native USB CDC SCPI-style subset firmware running directly inside the EA-PS 2342-06B (`firmware/app/scpi.c` v`0.5.2`), detailing every syntactic, semantic, transport, and behavioral difference required to retire the RPi5 middleware and upgrade both **`ate-pdu-ext6ch`** and **`eez-ea-ps2k` (EEZ Studio)** to communicate directly with the PSU.
 
 **Verified Source Baselines:**
 - RPi5 Middleware: `z-repo/eez/eez-ea-ps2k/psu_ps2k_bridge.py` (`v1.1.0`), `psu-ps2k-monitor.py`, `99-ate-psu-ps2k.rules`
 - EEZ Studio Extension: `z-repo/eez/eez-ea-ps2k/eezstudio/package.json` (`v1.0.38`), `psu_ps2k.idf`, `psu_ps2k.sdl`
 - ATE PDU Firmware: `z-projects/ate-pdu-ext6ch/firmware/components/psu_ea/psu_ea.c`, `psu_ea.h`, `scpi-client/scpi_client.c`, `sdkconfig.defaults`
-- Native PSU Firmware: `firmware/app/scpi.c` (`0.4.2-ate`), `firmware/app/riser_link.c`, `firmware/app/usb_desc_app.c`, `firmware/app/main.c` (`30,656 / 36,864` B, `6,208` B free)
+- Native PSU Firmware: `firmware/app/scpi.c` (`0.5.2`), `firmware/app/riser_link.c`, `firmware/app/usb_desc_app.c`, `firmware/app/main.c` (`32,032 / 36,864` B, `4,832` B free) + `OpenRiser v5.07` (`6,656 / 32,768` B)
 
 ---
 
@@ -31,7 +31,7 @@ The RPi5 middleware did **not** implement standard SCPI-99. It invented a custom
 | **Command chaining** | **Not supported** (1 command per line) | **Supported** via `;` (up to `199` bytes per line, `s_cmd_line[200]`) | Enables atomic 1-round-trip `INST:NSEL 1;VOLT 12.0;SYST:ERR?`! |
 | **Line terminator** | Input `\n` (or `100 ms` timeout); output `\n` | Input `\r`, `\n`, or `\r\n`; output **`\r\n`** | Compatible (`scpi_client.c` and EEZ `qts()` both strip `\r`) |
 | **Numeric precision** | 4 decimals (`%.4f`, e.g., `12.0000`) | **3 decimals** (`put_milli`, e.g., `12.000`, `1 mV / 1 mA`) | Compatible with `sscanf("%f")` and `parseFloat()` |
-| **`*IDN?` format** | `EA Elektro-Automatik,PS 2342-06B,2818700657,V3.02 ...` | **`EA-Open,PS 2342-06B,2818700657,0.4.1-ate`** | EEZ `package.json` `"idn": "EA,PS 2"` must be updated |
+| **`*IDN?` format** | `EA Elektro-Automatik,PS 2342-06B,2818700657,V3.02 ...` | **`EA-Open,PS 2342-06B,2818700657,0.5.2`** | EEZ `package.json` `"idn": "EA,PS 2"` must be updated |
 | **`*RST` defaults** | `V=0 V`, **`I=0.0 A`**, `OUTP OFF`, `TRACK OFF` | `V=0 V`, **`I=0.600 A` (10% `Inom`)**, `OVP=46.2 V`, `OCP=6.6 A`, `OUTP OFF`, `TRACK OFF`, `s_sel_ch=0`, `CAL:SEC=ON` | Minor behavioral difference (`I=0.6 A` instead of `0.0 A`) |
 | **Arbitration / Lock** | `LOCK <name>`, `UNLOCK`, `LOCK?`, `BRIDGE:VERS?`, `DEV?` | None (single-host USB CDC link; front panel lock via `SYST:RWL`) | Must be removed from `ate-pdu-ext6ch` `xUp()` handshake |
 | **JSON & Server Logging** | `INFO?`, `STAT? <ch>`, `LOG:START/STOP/STATUS?` | Not present (no filesystem/JSON bloat on MCU) | Must be removed/replaced in EEZ Studio extension |
@@ -64,7 +64,7 @@ Every single command implemented in `psu_ps2k_bridge.py` (`v1.1.0`) is compared 
 | `VOLT <ch>,<v>` | `0` | `INST:NSEL <ch>;VOLT <v>` | *(silent)* | **Syntax change** (comma rejected by `VOLT`!) |
 | `CURR <ch>,<a>` | `0` | `INST:NSEL <ch>;CURR <a>` | *(silent)* | **Syntax change** |
 | `OUTP <ch>,<ON\|OFF\|1\|0>` | `0` | `INST:NSEL <ch>;OUTP <ON\|OFF\|1\|0>` | *(silent)* | **Syntax change** |
-| `OUTP:BOTH <on1>,<on2>` | `0` | `INST:NSEL 1;OUTP <on1>;INST:NSEL 2;OUTP <on2>` | *(silent)* | **Used by EEZ `Output`, `Both On`, `Both Off`** |
+| `OUTP:BOTH <on1>,<on2>` | `0` | **`OUTP:ALL <ON\|OFF\|1\|0>`** (same state) or `INST:NSEL 1;OUTP <on1>;INST:NSEL 2;OUTP <on2>` (per-channel) | *(silent)* | **`OUTP:ALL` & `OUTP:ALL?` added in `0.5.1+`** for `Both On` / `Both Off` |
 | `CONF <ch>,<v>,<a>` | `0` | `INST:NSEL <ch>;APPL <v>,<a>` | *(silent)* | **Syntax change** (`APPL` already in `0.4.1-ate`) |
 | `CONF:OUTP <ch>,<v>,<a>,<on>` | `0` | `INST:NSEL <ch>;APPL <v>,<a>;OUTP <on>` | *(silent)* | **Used by EEZ `Configure` (tracking branch)** |
 | `CONF:BOTH <v1>,<i1>,<o1>,<v2>,<i2>,<o2>` | `0` | `INST:NSEL 1;APPL <v1>,<i1>;OUTP <o1>;INST:NSEL 2;APPL <v2>,<i2>;OUTP <o2>` | *(silent)* | **Used by EEZ `Configure` (`~75` B, fits `199` B buffer)** |
@@ -100,12 +100,12 @@ Every single command implemented in `psu_ps2k_bridge.py` (`v1.1.0`) is compared 
 | `STAT? <ch>` | JSON dict | **Removed** (use `MEAS:STAT:BOTH?` or `STAT:QUES:COND?`) | `-100,"Command error"` | **Bridge-only** |
 | `LOG:START/STOP/STATUS?` | `0` / `1` | **Removed** (host-side CSV logging) | `-100,"Command error"` | **Used by EEZ `Logger` & `Log Stop` shortcuts** |
 
-### 2.5 New Capabilities Available ONLY in Native PSU Firmware (`0.4.1-ate`)
+### 2.5 New Capabilities Available ONLY in Native PSU Firmware (`0.5.2` + `OpenRiser v5.07`)
 These did not exist in the RPi5 bridge and are now directly available to both `ate-pdu-ext6ch` and EEZ Studio:
-- **Standard IEEE 488.2 / SCPI-99:** `*CLS`, `*OPC`, `*OPC?`, `*ESR?`, `*STB?`, `*SAV 0`, `*RCL 0`, `SYST:ERR?`, `SYST:VERS?`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `MEAS:POW?`, `STAT:QUES:COND?`.
-- **Alarm Clear:** `OUTP:PROT:CLE` (clears latched OVP/OCP/OPP alarms remotely once fault clears).
-- **Guarded Calibration:** `CAL:SEC:STAT`, `CAL:RAW?`, `CAL:COEF`, `CAL:COEF?`, `CAL:SAVE`, `CAL:DEF`.
-- **Diagnostics & Firmware Update:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?`, `DIAG:RISER:PWM <10|12|13|14>`, `SYST:FWUP:ENTER A55A1234`, `SYST:REBOOT`.
+- **IEEE 488.2 / SCPI-style subset:** `*CLS`, `*WAI`, `*OPC`, `*OPC?` (real dirty-flush + riser `0x17` sync), `*ESR?`, `*STB?`, `*SAV` / `*RCL` (single-slot Sector 15, argument ignored), `SYST:ERR?` (8-deep FIFO with `-350` overflow & `-363` line overrun), `SYST:VERS?`, `SYST:FW:VER?` (`<front>,<ch1>,<ch2>,<updater>`), `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `MEAS:POW?`, `MEAS:TEMP?`, `MEAS:PEAK?`, `MEAS:VOLT:MIN?`, `MEAS:CURR:PEAK?`, `MEAS:PEAK:CLE`, `STAT:QUES:COND?`.
+- **Output, Slew, Power Foldback & Zero Suppression:** `OUTP:ALL` / `OUTP:ALL?`, `VOLT:SLEW` / `VOLT:SLEW?`, `POW:LIM` / `POW:LIM?`, `OUTP:PROT:CLE`, and identical `< 20 mV` OFF-only zero suppression on CH1/CH2.
+- **Guarded Calibration (`PIN = 2342`, `5 min` auto-relock):** `CAL:SEC:STAT`, `CAL:RAW?`, `CAL:COEF`, `CAL:COEF?`, `CAL:QUAD`, `CAL:QUAD?`, `CAL:SAVE`, `CAL:DEF`.
+- **Diagnostics & Firmware Update:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?`, `DIAG:RISER:PWM <10|12|13|14>` (requires `CAL:SEC` + both outputs OFF), `DIAG:RISER:FAULT <OFF|OPP|OTP,<1..13055>|WDT>`, `DIAG:LINK:DROP <100..5000>`, `SYST:FWUP:ENTER A55A1234`, `SYST:REBOOT`.
 
 ---
 
@@ -140,7 +140,7 @@ In `psu_ps2k_bridge.py` (`L379–395`), `CONF:SAFE` checked `v > ovp` and aborte
    - **Step 2 (Output — ONLY if Step 1 returned `0,"No error"`):** `INST:NSEL %d;OUTP %s;SYST:ERR?`
    - *(Note: Even better, check `SYST:ERR?` returns `"0,"` AND drain any extra error if a chained command pushed >1 error by sending `*CLS;` at the start of Step 1: `*CLS;INST:NSEL %d;VOLT:PROT %.3f;CURR:PROT %.3f;APPL %.3f,%.3f;SYST:ERR?`!)*
    - **Watch the `VOLT`/`CURR` precision:** Native `parse_milli()` reads up to 3 decimal places (`mV`/`mA`) and cleanly ignores trailing 4th digits (`%.4f` still parses safely, though `%.3f` is cleaner).
-   - **Watch the OVP/OCP timing race (`riser_link.c`):** Because `VOLT:PROT` and `CURR:PROT` mark `ovp_dirty`/`ocp_dirty` and push to the riser on the next `25 ms` poll slot (up to `50 ms` for both OVP+OCP before a `0x16` frame), `xPsuEaSafe()` should wait **`~60 ms`** between Step 1 and Step 2 (or between `xWrite` and `xReadSet`/`xReadMeas`) so the riser has confirmed OVP/OCP before `OUTP ON` is sent! *(This is a subtle real-hardware timing detail verified in `firmware/app/riser_link.c` L160–164 & L210 — worth fixing in `psu_ea.c` or pushing OVP/OCP synchronously in `scpi.c`!)*
+   - **OVP/OCP ordering guarantee (`0.5.2`):** `riser_link.c:418-421` blocks `RCTRL_OUT_ON` while `ovp_dirty || ocp_dirty`, and `*OPC?` / `*WAI` (`riser_link.c:505-525`) wait until both channels flush dirty flags and confirm a fresh `0x17` frame. Appending `;*OPC?` after Step 1 replaces the old `60 ms` fixed delay cleanly.
 
 ### 3.3 `xQ()` / `xWrite()` Error-Check Update in `psu_ea.c`
 - **Before (Bridge):** `xWrite()` checked `strcmp(r, "0") == 0`; `xQ()` checked `strncmp(pcRep, "ERR", 3) == 0`.

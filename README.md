@@ -2,13 +2,13 @@
 
 Custom open-source bare-metal firmware, reverse-engineering documentation, and automated bench calibration/HIL tooling for the **EA Elektro-Automatik PS 2000 B Triple** laboratory power supply (verified on bench unit **EA-PS 2342-06B**, Article `39200120`, S/N `2818700657`, stock `V3.02` + `V4.06`).
 
-## Current Production Release (`SYST:FW:VER?` → `0.5.1,5.05,5.05,0.2.0`)
+## Current Production Release (`SYST:FW:VER?` → `0.5.2,5.07,5.07,0.2.0`)
 
 | MCU / Region | Firmware | Size / Capacity | Free | Key Capabilities |
 | :--- | :--- |---:|---:| :--- |
-| Front `LPC1752` App (`0x2000..0xAFFF`) | **`0.5.1`** | `29,492 / 36,864` B | `7,372` B | Native SCPI-99 over USB CDC (`115200`), fast ATE queries (`MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `OUTP:ALL`, `SYST:FW:VER?`), Gray-code encoder HMI, `OPP trIP` LCD, `20 mV` OFF-only zero suppression, wear-leveled Sector 15 NVM (`*SAV`/`*RCL`, long-press `PRESET` save, `CAL:*`), `4 s` WWDT auto-recovery |
+| Front `LPC1752` App (`0x2000..0xAFFF`) | **`0.5.2`** | `32,032 / 36,864` B | `4,832` B | Native SCPI-style subset over USB CDC (`115200`, non-blocking `1 KB` TX ring), real `*OPC?`/`*WAI`, overflow-safe parsers & `-363`/`-350` error queue, safe tracking contract, fast ATE queries (`MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `OUTP:ALL`, `SYST:FW:VER?`), Gray-code encoder HMI, `20 mV` OFF-only zero suppression, wear-leveled Sector 15 NVM (committed-cal isolation), `4 s` WWDT auto-recovery |
 | Front `LPC1752` Resident Updater (`0xB000..0xDFFF`) | **`0.2.0`** | `11,968 / 12,288` B | `320` B | Combined hands-free USB CDC IAP updater for Front (`0x2000..0xAFFF`) and selective CH1/CH2 `LPC1315` UART ISP flashing (`NO CRP` `0x02FC = 0xFFFFFFFF` enforced in firmware) |
-| CH1 & CH2 `LPC1315` Risers (`0x0000..0x7FFF`) | **`OpenRiser v5.05`** | `5,888 / 32,768` B | `26,880` B | Direct Flash boot (`< 360 ms`), `13-bit` (`8.79 kHz`) PWM, `1.0 MHz` `32×` oversampled ADC + median + `shift-3` IIR, symmetric quadratic voltage bow trim (`CAL:QUAD`), programmable slew-rate soft-start (`VOLT:SLEW`), critically damped constant-power foldback (`POW:LIM`), `250 ms` `WWDT` + `WDTOF` boot flag, `180 Hz` `V_min`/`I_peak` latch, all stock OVP/OCP/OPP/OTP/thermal-PWM protections preserved |
+| CH1 & CH2 `LPC1315` Risers (`0x0000..0x7FFF`) | **`OpenRiser v5.07`** | `6,656 / 32,768` B | `26,112` B | Direct Flash boot (`< 360 ms`), `13-bit` (`8.79 kHz`) PWM (OFF-only guarded reconfig), `1.0 MHz` `32×` oversampled ADC + median + `shift-3` IIR, symmetric quadratic voltage bow trim (`CAL:QUAD`), zeroed-ref slew soft-start (`VOLT:SLEW`), critically damped constant-power foldback (`POW:LIM`), `250 ms` `WWDT` + boot/comm-loss sync interlock, true pre-median `180 Hz` `V_min`/`I_peak` latch, NTC plausibility + all stock OVP/OCP/OPP/OTP/thermal-PWM protections |
 
 ### Bench-Verified Accuracy (Keysight `34465A` 6.5-Digit DMM)
 - **CH1 Voltage (`0.5–42 V`):** `Max |Set Err| = 4.04 mV` (`0.0096% FS` HIL) / `6.01 mV` (`2–42 V <= 2.13 mV`), `Max |Meas Err| = 8.03 mV` (`0.019% FS`).
@@ -19,10 +19,10 @@ Custom open-source bare-metal firmware, reverse-engineering documentation, and a
 
 | Path | Description |
 |---|---|
-| `firmware/app/` | Bare-metal `LPC1752` front-panel application (`0.5.1`, native SCPI-99, HMI, Sector 15 NVM). |
-| `firmware/riser/` | Bare-metal `LPC1315` riser firmware (`OpenRiser v5.05`, Flash-linked with hard-pinned `NO CRP`). |
+| `firmware/app/` | Bare-metal `LPC1752` front-panel application (`0.5.2`, native SCPI-style subset, HMI, Sector 15 NVM). |
+| `firmware/riser/` | Bare-metal `LPC1315` riser firmware (`OpenRiser v5.07`, Flash-linked with hard-pinned `NO CRP`). |
 | `firmware/updater/` & `firmware/updater_installer/` | Combined resident `0xB000` Front + Riser Mini-Updater (`0.2.0`) and hands-free installer. |
-| `tools/` | Hands-free flashers (`flash_front.py`, `flash_riser.py`), `NO CRP` image auditor (`patch_lpc1315_flash.py`), Keysight `34465A` calibration (`cal_voltage_dmm.py`, `cal_current_dmm.py`), and HIL suites (`hil_test.py`, `test_riser_r3.py`, `test_release_051.py`, `test_front_panel.py`). |
+| `tools/` | Hands-free page-0-last flashers (`flash_front.py`, `flash_riser.py`), `NO CRP` image auditor (`patch_lpc1315_flash.py`), Keysight `34465A` calibration (`cal_voltage_dmm.py`, `cal_current_dmm.py`), and HIL/scope suites (`hil_test.py`, `test_inc1_safety.py`, `test_inc2_ate.py`, `test_inc3_scope.py`, `test_riser_r3.py`, `test_release_051.py`, `test_front_panel.py`). |
 | [docs/stage3-bench-verification.md](docs/stage3-bench-verification.md) | Complete Flash memory map, SCPI-99 quick reference, calibration data, and live HIL verification report. |
 | [docs/scpi-middleware-vs-native-comparison.md](docs/scpi-middleware-vs-native-comparison.md) | Command-by-command diff between legacy RPi5 gateway and native SCPI (for VirtualHere migration). |
 | [docs/stage2-bootloader-and-riser-analysis.md](docs/stage2-bootloader-and-riser-analysis.md) | Full disassembly and analysis of stock `PS2000T` bootloader (`0x0000..0x1FFF`) and stock riser `V4.06`. |

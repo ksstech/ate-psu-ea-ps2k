@@ -102,7 +102,7 @@ Total used: **`288` bytes (`0xE000..0xE11F`)**; remaining `3,808` bytes (`0xE120
   - `0x00C0..0x27DB`: Code + ARMCC runtime + soft-float helpers (`~10 KB`).
   - `0x27DC..0x294B`: 23-entry Riser Object Table (`0x00..0x16`, 16 bytes/entry).
   - `0x294C..0x296B`: ARMCC scatterload table (`.data` `788` B compressed to `374` B at `0x296C..0x2AE1`; `.bss` `1,468` B at `0x10000314..0x100008CF`).
-- **Clock (`0x0538`):** External `12 MHz` XTAL (`SYSOSCCTRL = 0`) → `SYSPLLCTRL = 0x05` (`M=6, P=1`) → **`CCLK = 72 MHz`**, `SysTick = 1 kHz` (`1 ms` tick, `0x04F4`, toggles `PIO0_1` heartbeat at `500 Hz` and updates 4 software timers at `0x1984`).
+- **Clock (`0x0538`):** Powers up `SYSOSC` (`SYSOSCCTRL = 0`) but selects **internal `12 MHz` IRC** (`SYSPLLCLKSEL = 0` at `0x0560`) → `SYSPLLCTRL = 0x05` (`M=6, P=1`) → **`CCLK = 72 MHz`**, `SysTick = 1 kHz` (`1 ms` tick, `0x04F4`, toggles `PIO0_1` heartbeat at `500 Hz` and updates 4 software timers at `0x1984`). *(Corrected from earlier XTAL note; verified in `backups/riser_ch1_flash_32k.bin` `0x0538..0x059E`.)*
 - **Active IRQs:** `SysTick` (`0x04F5`), `CT16B0` (`IRQ 16`, `0x07F5`), `USART` (`IRQ 21`, `0x092D`), `ADC` (`IRQ 24`, `0x03B1` — registered but unused in normal polling path `0x0A6C`).
 
 ### 4.2 Verified `LPC1315` Hardware Pinout (`0x19DC..0x1B26`)

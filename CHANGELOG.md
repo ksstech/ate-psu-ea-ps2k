@@ -2,6 +2,24 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.22 - 2026-12-13 (Audit Increment 4: Final Release Front 0.5.2 + OpenRiser v5.07, D1–D18 doc reconciliation & NIT cleanup)
+
+- **Final Production Release (`SYST:FW:VER? -> 0.5.2,5.07,5.07,0.2.0`):**
+  - Bumped `FW_VERSION_STR` to `"0.5.2"` (`build/dumper/ps2342_open.bin`: `32,032 / 36,864` B, `4,832` B free, `CRC32=0x9D811A2D`, zero compiler warnings).
+  - Flashed via updated page-0-last `tools/flash_front.py` (`10.61 s`, `0x02100` written last, `CRC32=0x9D811A2D`) — live-verifying `L7`.
+  - Passed 7/7 live checks in `tools/test_inc2_ate.py` against Keysight `34465A` on OUT2 (`txdrop=0 -> 1169` across 12.7 s USB read-stall with `OUT2 = 4.99863..5.00178 V`).
+- **Documentation Correlation Reconciliation (`D1–D18`, `L5`, `M12`, NITs):**
+  - `docs/stage2-bootloader-and-riser-analysis.md`: Corrected stock riser clock to internal `12 MHz` IRC (`SYSPLLCLKSEL = 0` at `0x0560`, `D1`).
+  - `docs/hardware-and-firmware-reference.md`: Reconciled riser IRC (`D2`), live LPC1752 PID `0x25001121` (`D3`), stock 10-bit PWM (`D4`), Phase R4/R5 Flash-boot & rollback via `flash_riser.py` (`D5`), and unverified riser package (`D16`).
+  - `docs/phase1-static-analysis.md` & `docs/phase1b-mcu-v306-and-openfw-audit.md`: Reconciled 10-bit stock PWM (`D4`), live LPC1752 PID (`D3`), and retired RAM-boot note (`D15`).
+  - `docs/ea-ps2000-firmware-background.md`: Reconciled R4/R5 Flash-boot rollback (`D5`), fixed `ate-pdu-ext6ch` paths (`D13`), and corrected `UM10524` [I] reference (`D14`).
+  - `docs/scpi-middleware-vs-native-comparison.md`: Updated to `0.5.2` / `v5.07` (`OUTP:ALL`, `SYST:FW:VER?`, `MEAS:TEMP?`, `MEAS:PEAK*`, `VOLT:SLEW`, `POW:LIM`, `CAL:QUAD`, `*OPC?`/`*WAI`, `D10–D11`).
+  - `docs/stage3-bench-verification.md` & `README.md`: Updated to `0.5.2,5.07,5.07,0.2.0`, clarified SCPI-style subset (`L5`), documented accepted `M12` single-sector wrap erase window, distinguished stock vs OpenRiser protections (`D6–D9`, `D12`, `D18`).
+  - Removed untracked `firmware/firmware.bin` NIT from source tree.
+- **Files Updated:**
+  - `firmware/app/scpi.c`, `tools/test_inc1_safety.py`, `tools/test_inc2_ate.py`
+  - `README.md`, `CHANGELOG.md`, `docs/stage2-bootloader-and-riser-analysis.md`, `docs/hardware-and-firmware-reference.md`, `docs/phase1-static-analysis.md`, `docs/phase1b-mcu-v306-and-openfw-audit.md`, `docs/ea-ps2000-firmware-background.md`, `docs/scpi-middleware-vs-native-comparison.md`, `docs/stage3-bench-verification.md`
+
 ## 0.0.21 - 2026-12-13 (Audit Increment 3: OpenRiser v5.07 M6/M7, Rigol MHO98 scope captures for H2/M7, L6 Shelly AC-cut proof, M8 & L7–L13 tooling)
 
 - **`OpenRiser v5.07` (`firmware/riser/main.c`, `6,656 / 32,768` B, `26,112` B free, `CRP@0x2FC=0xFFFFFFFF`, `CRC32=0xE4D27FFF`):**

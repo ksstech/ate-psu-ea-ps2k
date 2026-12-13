@@ -15,7 +15,7 @@
   - `Initial_MSP = 0x10001898` (inside `LPC1752` 16 KB main SRAM `0x10000000..0x10003FFF`; note `LPC1752` has no AHB SRAM banks).
   - Exact 33-IRQ `LPC175x` vector table (`IRQ0..32`), `12 MHz` crystal (`0x2A58`), `FLASH_CAL` at **`0x0000E000`** (Sector 14, second-to-last 4 KB sector of a 64 KB Flash part).
   - IAP sector lookup at `0x271C` implements standard NXP `LPC175x/6x` mapping (`addr >> 12` for 4 KB sectors 0–15, `14 + (addr >> 15)` for 32 KB sectors 16+).
-  - **Runtime verification without opening chassis:** In Phase 3 Stage 1, our firmware can invoke NXP IAP `Read Part ID` (`cmd 54` at `0x1FFF1FF1`) to confirm exact silicon ID (`0x25011722` = `LPC1752` 64 KB/16 KB vs `0x25013F37` = `LPC1754` 128 KB/32 KB) and inspect Sectors 11–13 & 15.
+  - **Runtime verification without opening chassis:** Live IAP `Read Part ID` (`cmd 54` at `0x1FFF1FF1`) confirmed **`0x25001121` = `LPC1752`** (64 KB/16 KB; `0x25011722` = `LPC1754`, `0x25013F37` = `LPC1758` per UM10360 [I]) and verified Sectors 11–13 & 15 blank.
 
 ### 1.2 Why `PS2000T` Exposed Only `36,864` Bytes (`36 KB`) on a `64 KB` MCU
 
@@ -33,7 +33,7 @@ The physical `LPC1752` has **64 KB Flash** (16 × 4 KB sectors), mapped as follo
 
 ### 1.3 Riser MCUs: NXP `LPC1315` (`32 KB` Flash / `8 KB` SRAM / `2 KB` EEPROM)
 - Each channel riser (`PS2000_LT/05`) uses an `LPC1315` (confirmed on 2018 hardware; Phase 3 Stage 2 will verify ISP `Read Part ID` on our Dec 2012 risers over `UART0`/`UART1` before running RAM-booted code).
-- Available SRAM for non-destructive UART ISP RAM-boot: `0x10000300..0x10001FDF` = **`7,392` bytes (`0x1CE0`)**, avoiding NXP ISP RAM (`0x1000017C..0x1000025B` and `0x10001F00..0x10001FFF`) and top 32 B IAP scratch.
+- *(Historical note — superseded by Phase R4/R5 Flash-boot; legacy RAM-boot target retired in L13.)* Available SRAM for UART ISP RAM-boot was `0x10000300..0x10001EFF` (avoiding ISP RAM); permanent `OpenRiser` now executes from `LPC1315` internal Flash (`0x0000..0x7FFF`).
 
 ---
 
@@ -50,7 +50,7 @@ Every public archive and community source was searched:
 | **Tektronix / EA Portal (`tek.com`)** | **Gated / Current release only** | Current *EA Power Control* (`>= v2.20`) dropped pre-2020 non-TFT PS 2000 B firmware; legacy `EasyPS2000-CD` / `EA-PC v2.18–2.19` require login + direct EA/Tektronix support ticket. |
 | **EEVblog, Mikrocontroller.net, Elektrotanya, Internet Archive (`archive.org`)** | **Not found** | `archive.org` item search returned `0` items; forums confirm EA supplies legacy `.bin` only via direct support ticket. |
 
-**Engineering conclusion:** Even if a Gen 1 `V3.06` (`27.12.18`) binary were obtained via Tektronix support, Werner Johansson verified directly on his `V3.06` hardware that **`V3.06` still lacks SCPI, still lacks user calibration, and still suffers from sluggish buttons, missing encoder acceleration, 11-bit PWM setpoint mismatch, and trailing-digit truncation.** Not having `V3.06` does **not** block or degrade our custom open-source firmware effort in any way.
+**Engineering conclusion:** Even if a Gen 1 `V3.06` (`27.12.18`) binary were obtained via Tektronix support, Werner Johansson verified directly on his `V3.06` hardware that **`V3.06` still lacks SCPI, still lacks user calibration, and still suffers from sluggish buttons, missing encoder acceleration, coarse 10-bit PWM setpoint mismatch (verified 10-bit in Stage 2 §4.4), and trailing-digit truncation.** Not having `V3.06` does **not** block or degrade our custom open-source firmware effort in any way.
 
 ---
 

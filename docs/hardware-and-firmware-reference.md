@@ -22,19 +22,19 @@ The Triple PS 2342-06B contains **3 microcontrollers** (`1×` front panel + `2×
 
 | Attribute | **Front-Panel MCU (1×)** | **Channel Riser MCUs (2×: CH1 & CH2)** |
 |---|---|---|
-| **Part Number** | **NXP `LPC1752FBD80`** *(verified via `front-mcu.jpg` silkscreen + `V3.02` vector/IAP map; silicon Part ID to be read via IAP `cmd 54` in Stage 3.1)* | **NXP `LPC1315FBD48`** *(verified on 2018 hardware in `UE`; exact 2012 silicon Part ID to be read via UART ISP `J` in Stage 3.2)* |
-| **Core & Clock** | ARM Cortex-M3, up to **`100 MHz`** (`12 MHz` XTAL; stock `V3.02` runs `72 MHz`; `UE` runs `100 MHz`) | ARM Cortex-M3, up to **`72 MHz`** (`12 MHz` XTAL) |
-| **Package** | LQFP80 (`52` GPIOs) | LQFP48 (`40` GPIOs) |
-| **On-Chip Flash** | **`64 KB`** (`16 × 4 KB` sectors `0x0000..0xFFFF`) | **`32 KB`** (`256 B` page erase; holds factory riser FW e.g. `V4.06` — **never erased**) |
+| **Part Number** | **NXP `LPC1752FBD80`** *(verified via `front-mcu.jpg` silkscreen + live IAP `cmd 54` Part ID `0x25001121`)* | **NXP `LPC1315`** *(live ISP Part ID `0x3A010523`; exact package LQFP48 vs HVQFN33 not visually verified on this chassis)* |
+| **Core & Clock** | ARM Cortex-M3, up to **`100 MHz`** (`12 MHz` XTAL; `PS2000T` runs `48 MHz`; OpenFW runs `96 MHz`) | ARM Cortex-M3, up to **`72 MHz`** (**`12 MHz` internal IRC**; stock `V4.06` selects IRC at `0x0560`, OpenRiser uses IRC) |
+| **Package** | LQFP80 (`52` GPIOs) | LQFP48 or HVQFN33 *(package unverified visually; `LPC1315` datasheet Table 2)* |
+| **On-Chip Flash** | **`64 KB`** (`16 × 4 KB` sectors `0x0000..0xFFFF`) | **`32 KB`** (`8 × 4 KB` sectors, `256 B` page write; factory `V4.06` backed up in `backups/`, permanently running `OpenRiser` since Phase R4/R5 with `NO CRP` enforced) |
 | **On-Chip SRAM** | **`16 KB`** main SRAM (`0x10000000..0x10003FFF`: `12 KB` app + `2 KB` USB buffer at `0x10003000` + `2 KB` spare; no AHB SRAM) | **`8 KB`** (`7,392` B / `0x1CE0` usable at `0x10000300..0x10001FDF` for RAM-booted code + data + stack; rest reserved by NXP ISP/IAP ROM) |
 | **On-Chip EEPROM** | **None (`0 B`)** — NVM must use Flash IAP | **`2 KB`** hardware EEPROM via ROM IAP (`ee_id` at `0x01`, `ee_cal` 8× `{gain, offset}` at `0x26`, `ee_setpoint` at `0x6E`) |
 | **USB Interface** | **USB 2.0 Full-Speed Device** (`12 Mbps`, DMA; runs `PS2000T` MSC bootloader & CDC VCP) | **None** |
 | **ADC / Analog** | 6-ch 12-bit ADC *(unused on front board)* | **8-ch 12-bit ADC** (up to `500 kS/s`, oversampled 8192× → 16-bit in `UE`): `AD0` Ref, `AD1` Current, `AD5` Voltage, `AD6` Loopback, `AD7` Temp |
-| **PWM / Timers** | 4× 32-bit timers, MCPWM (`SysTick` / delays) | 2× 16-bit + 2× 32-bit timers: **`CT32B1_MAT1` = Voltage PWM**, **`CT16B1_MAT0` = Current PWM** (stock 11-bit ~35 kHz → `UE` 14-bit ~4.4 kHz), `CT16B0_MAT0` = loopback |
+| **PWM / Timers** | 4× 32-bit timers, MCPWM (`SysTick` / delays) | 2× 16-bit + 2× 32-bit timers: **`CT32B1_MAT1` = Voltage PWM**, **`CT16B1_MAT0` = Current PWM** (stock **10-bit** `35.16 kHz` verified in Stage 2 §4.4 → OpenRiser **13-bit** `8.79 kHz`), `CT16B0_MAT0` = loopback |
 | **Comms & I/O** | `UART0` → CH1 riser (`500 kbps` / `115200` ISP)<br>`UART1` → CH2 riser (`500 kbps` / `115200` ISP)<br>Bit-banged SPI (`P1.1/4/8/9/10`) → 2× HT1621 LCDs<br>`P1.14/15` (CH1) & `P4.28/29` (CH2) → Riser `RESET`/`ISP`<br>Port 0/2 `EINT3` → 4 rotary encoders + 9 buttons; `P1.29` → Tracking LED | `USART` → Front panel (`500 kbps` `8-N-1` normal; `115200` NXP UART ISP)<br>`PIO0_17` → Hardware Output Enable/Disable (active low)<br>`PIO0_9` → SWO trace |
 | **Electrical Isolation** | **Galvanically isolated** from `Out1−`, `Out2−`, `Out3−`, and `PE` *(verified open circuit in Phase 0)* | **Floating** at each channel's own isolated output ground (`Out1−` / `Out2−`, rated to 300 V DC to PE) |
 | **System Role** | Master HMI & Host Controller (LCDs, encoders/keys, USB SCPI, tracking, dynamic power limit, optional riser ISP RAM-boot) | Real-Time Analog Channel Controller (PWM setpoints, ADC readback & calibration, hardware output gate, real-time **OVP/OCP/OPP/OTP/CC**) |
-| **Update / Rollback** | Flashed via `PS2000T` USB MSC (`firmware.bin <= 36,864` B); instant rollback via stock `V3.02` | **Never flashed** — RAM-booted at power-on via UART ISP; restoring stock front FW instantly reverts both risers to factory Flash |
+| **Update / Rollback** | Flashed via `0xB000` updater (`tools/flash_front.py`) or `PS2000T` USB MSC (`<= 36,864` B); instant rollback via stock `V3.02` | Permanently flashed via `0xB000` updater (`tools/flash_riser.py`, `NO CRP`); rollback to stock `V4.06` uses `tools/flash_riser.py` with `backups/riser_ch{1,2}_flash_32k.bin` (`PS2000T` alone reverts only the front MCU) |
 
 ---
 
@@ -89,12 +89,12 @@ The Triple PS 2342-06B contains **3 microcontrollers** (`1×` front panel + `2×
 | Functional Area | **Option 1: Stock Factory Riser** (boots from `LPC1315` Flash) | **Option 2: Custom RAM-Booted Riser** (`ps2k-riser` in `LPC1315` SRAM via UART ISP) |
 |---|---|---|
 | **CH2 `0.0000 A` Clamping (`0..22 mA`) & Offset** | **Cannot fix non-destructively:** Stock riser clamps negative post-offset current to `0x0000` before UART TX. Writing stock cal objects `0x0C..0x14` directly overwrites factory EEPROM (destructive unless backed up). | **100% solved non-destructively:** Applies user offset/gain (+ optional low-current trim) in RAM **before** clamping, and exposes raw un-clamped 16-bit ADC counts (`V`, `I`, `Temp`, `Ref`) for DMM calibration. |
-| **PWM Setpoint Resolution** | **11-bit (`2,048` steps, ~35 kHz):** `~22.5 mV/step` (`42 V`) / `~3.2 mA/step` (`6 A`), `50–100+ mV` setpoint mismatch. | **Up to 14-bit (`16,384` steps, ~4.4 kHz):** **`8×` finer (`~2.8 mV/step`, `~0.4 mA/step`)** using existing factory cal scale *(tunable to 12/13-bit if bench ripple testing favors higher PWM frequency)*. |
+| **PWM Setpoint Resolution** | **10-bit (`1,024` steps, `35.16 kHz`, verified in Stage 2 §4.4):** `~46.5 mV/step` (`42 V`), coarse staircase mismatch. | **13-bit default (`8,192` steps, `8.79 kHz`, selectable 10/12/13/14-bit):** monotonic `10 mV` steps using existing factory 14-bit cal scale. |
 | **ADC Readback & Diagnostics** | Fixed `0..25600` (`1/256%`) `0x17` packets; opaque filtering. | **8192× burst oversampling** (16-bit, ~11 Hz across `Ref`/`I`/`V`/`Loop`/`Temp`), optional `AD_REF` compensation, plus raw ADC & temperature readback for SCPI `MEAS:TEMP?` / `CAL:*`. |
 | **Safety Protections (`OVP`/`OCP`/`OPP`/`OTP`/`CC`)** | **Complete & factory-verified today.** | **Must be implemented & bench-verified:** Upstream `UE` lacks OVP/OCP trips, OTP hysteresis/latch, and UART comm-loss watchdog failsafe (`PIO0_17` off if front panel stalls). |
-| **NVM & Factory Safety** | Uses `LPC1315` `2 KB` EEPROM directly (`0x01`, `0x26`, `0x6E`). | **100% read-only on factory riser Flash & EEPROM.** User cal/limits pushed from front panel into riser RAM at boot. |
-| **Front Flash & Boot Cost** | `0 B` embedded; `~310 ms` reset release. | `~6 KB` in front Flash (`~4.0–4.5 KB` riser bin + `~1.9 KB` ISP loader); `~0.6 s` boot time; requires verifying Dec 2012 riser ISP Part ID (`J`). |
-| **Rollback** | Instant (`PS2000T`). | **100% instant (`PS2000T`)** — factory riser Flash untouched. |
+| **NVM & Factory Safety** | Uses `LPC1315` `2 KB` EEPROM directly (`0x01`, `0x26`, `0x6E`). | **100% read-only on factory riser EEPROM (`0x00..0x7F`).** Since Phase R4/R5, `OpenRiser` lives in `LPC1315` Flash (`NO CRP` enforced) and user cal/limits are pushed from front Sector 15 NVM at boot. |
+| **Front Flash & Boot Cost** | `0 B` embedded; `~310 ms` reset release. | `0 B` embedded in front Flash (retired legacy RAM-boot in Phase R5); `< 360 ms` direct Flash boot. |
+| **Rollback** | Instant (`PS2000T`). | **1-command rollback** via `tools/flash_riser.py` (`backups/riser_ch{1,2}_flash_32k.bin`) + `tools/flash_front.py` (`backups/ps2342-06b_v3.02_stock.bin`). |
 
 ---
 
@@ -102,7 +102,7 @@ The Triple PS 2342-06B contains **3 microcontrollers** (`1×` front panel + `2×
 
 ### 6.1 Read-Only Flash Inspection in Stage 3.1 (Safe & Recommended)
 Including a read-only diagnostic command in our Stage 3.1 proof-of-life firmware (`DIAG:INFO?` / `DIAG:DUMP <addr> <len>`) is **100% safe and non-destructive** (on `LPC1752`, CPU data-bus reads of on-chip Flash are always allowed regardless of CRP). In Stage 3.1 this immediately verifies:
-1. **Exact Silicon Part ID** via IAP `cmd 54` (`0x25011722` = `LPC1752` 64 KB/16 KB vs `LPC1754` 128 KB/32 KB).
+1. **Exact Silicon Part ID** via IAP `cmd 54` (live verified **`0x25001121` = `LPC1752`** 64 KB/16 KB; `0x25011722` = `LPC1754`, `0x25013F37` = `LPC1758` per NXP UM10360 [I]).
 2. **CRP Word at `0x000002FC`** (`NONE` vs `CRP1`/`CRP2`/`CRP3` — strictly informational; we will **never** bypass CRP if enabled).
 3. **Full Read-Only Archival Backups** (stored in gitignored `backups/`):
    - `FLASH_CAL` (`0xE000..0xEFFF`, 4 KB) — preserves this unit's unique factory identity/step tables.

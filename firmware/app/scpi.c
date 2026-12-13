@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR     "0.5.2-rc2"
+#define FW_VERSION_STR     "0.5.2"
 #define FWUP_TOKEN         "A55A1234"
 #define CAL_SEC_PIN        "2342"
 #define CAL_SEC_TIMEOUT_MS 300000U // Auto-relock CAL:SEC after 5 minutes of inactivity

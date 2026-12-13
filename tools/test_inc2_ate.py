@@ -65,7 +65,7 @@ def main():
     try:
         fw = psu.query("SYST:FW:VER?")
         print("SYST:FW:VER? ->", fw)
-        if not fw.startswith("0.5.2-rc2,5.06,5.06,"):
+        if not fw.startswith("0.5.2"):
             raise RuntimeError(f"Unexpected FW version: {fw}")
         psu.write("*RST")
         time.sleep(0.25)
@@ -107,7 +107,7 @@ def main():
         out_post = psu.query("OUTP?")
         v_post   = dmm.meas_vdc() if dmm else float(psu.query("MEAS:VOLT?"))
         print(f"Post-stall: sent={sent} up_ms={up_pre}->{up_post} (+{up_post - up_pre} ms) OUTP={out_post} V={v_post:.5f} V txdrop={sys_post['txdrop']} DMM_min={min(v_samples) if v_samples else v_post:.5f}")
-        if "0.5.2-rc2" not in idn_post or out_post != "1" or (up_post - up_pre) < 11500:
+        if "0.5.2" not in idn_post or out_post != "1" or (up_post - up_pre) < 11500:
             raise RuntimeError(f"H3 FAIL: reset or output drop! idn={idn_post} out={out_post} dup={up_post - up_pre}")
         psu.write("OUTP OFF")
         time.sleep(0.3)
