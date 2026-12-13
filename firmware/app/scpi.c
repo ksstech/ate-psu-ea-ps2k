@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR     "0.5.3"
+#define FW_VERSION_STR     "0.5.4"
 #define FWUP_TOKEN         "A55A1234"
 #define CAL_SEC_PIN        "2342"
 #define CAL_SEC_TIMEOUT_MS 300000U // Auto-relock CAL:SEC after 5 minutes of inactivity
@@ -358,12 +358,8 @@ static void exec_one(char *cmd) {
         return;
     }
     if (ieq(cmd, "*OPC?")) {
-        if (riser_wait_opc(400U)) {
-            usb_cdc_puts("1\r\n");
-        } else {
-            err_push(-300);
-            usb_cdc_puts("0\r\n");
-        }
+        if (!riser_wait_opc(400U)) err_push(-300); // N6: IEEE 488.2 *OPC? always returns 1
+        usb_cdc_puts("1\r\n");
         return;
     }
     if (ieq(cmd, "*ESR?")) {
@@ -925,6 +921,11 @@ static void exec_one(char *cmd) {
             return;
         }
         if (ieq(arg, "WDT")) {
+            // N12: refuse WDT fault injection while target channel is ON
+            if (g_ch[s_sel_ch].out_req || (g_ch[s_sel_ch].status & RSTAT_OUT_ON)) {
+                err_push(-200);
+                return;
+            }
             g_remote = true;
             if (!riser_set_fault_inj(s_sel_ch, 4U, 0)) err_push(-200);
             return;

@@ -65,12 +65,12 @@ def main():
     try:
         fw = psu.query("SYST:FW:VER?")
         print("SYST:FW:VER? ->", fw)
-        if not fw.startswith("0.5.2"):
+        if not fw.startswith("0.5."):
             raise RuntimeError(f"Unexpected FW version: {fw}")
         psu.write("*RST")
         time.sleep(0.25)
         drain_errors(psu)
-        print("[PASS] 1. Identity & clean boot (0.5.2-rc2,5.06,5.06)")
+        print(f"[PASS] 1. Identity & clean boot ({fw})")
 
         # 2. H3 + A1: 12-second USB host read-stall while OUT2 is ON @ 5.000 V
         print("\n--- H3/A1: 12 s USB Read-Stall With OUT2 ON @ 5.000 V ---")
@@ -107,7 +107,7 @@ def main():
         out_post = psu.query("OUTP?")
         v_post   = dmm.meas_vdc() if dmm else float(psu.query("MEAS:VOLT?"))
         print(f"Post-stall: sent={sent} up_ms={up_pre}->{up_post} (+{up_post - up_pre} ms) OUTP={out_post} V={v_post:.5f} V txdrop={sys_post['txdrop']} DMM_min={min(v_samples) if v_samples else v_post:.5f}")
-        if "0.5.2" not in idn_post or out_post != "1" or (up_post - up_pre) < 11500:
+        if "0.5." not in idn_post or out_post != "1" or (up_post - up_pre) < 11500:
             raise RuntimeError(f"H3 FAIL: reset or output drop! idn={idn_post} out={out_post} dup={up_post - up_pre}")
         psu.write("OUTP OFF")
         time.sleep(0.3)
@@ -258,6 +258,50 @@ def main():
         if cal_after_reboot != cal_orig:
             raise RuntimeError(f"M4 FAIL: *SAV persisted uncommitted cal! orig={cal_orig} after={cal_after_reboot}")
         print("[PASS] 7. M4 uncommitted CAL:COEF was NOT persisted by *SAV across reboot")
+
+        # 8. N15 + N12: 20x single-line OUTP:PROT:CLE;*OPC?;OUTP ON;SYST:ERR? + WDT-while-ON refusal
+        print("\n--- N15 + N12: 20x Single-Line ACK+*OPC?+ON Across Both Channels & WDT Guard ---")
+        psu.write("*RST")
+        time.sleep(0.3)
+        drain_errors(psu)
+        psu.write("CAL:SEC:STAT OFF,2342")
+        for rep in range(20):
+            ch = 1 if (rep % 2 == 0) else 2
+            if psu.query(f"INST:NSEL {ch};VOLT 2.000;CURR 0.500;OUTP ON;*OPC?") != "1":
+                raise RuntimeError(f"N15 setup FAIL CH{ch} rep {rep}: *OPC? failed")
+            # N12 check on first rep per channel: WDT injection must be refused while ON
+            if rep < 2:
+                psu.write("DIAG:RISER:FAULT WDT")
+                wdt_err = psu.query("SYST:ERR?")
+                if not wdt_err.startswith("-200,"):
+                    raise RuntimeError(f"N12 FAIL CH{ch}: WDT while ON returned {wdt_err!r}")
+            # Trip OPP latch via guarded injection, wait for trip to propagate, clear injection
+            psu.write("DIAG:RISER:FAULT OPP")
+            inj_err = psu.query("SYST:ERR?")
+            if not inj_err.startswith("0,"):
+                raise RuntimeError(f"N15 setup FAIL CH{ch} rep {rep}: OPP inj err={inj_err!r}")
+            t_trip = time.monotonic()
+            while time.monotonic() - t_trip < 1.5:
+                if psu.query("OUTP?") == "0":
+                    break
+                time.sleep(0.04)
+            if psu.query("OUTP?") != "0":
+                raise RuntimeError(f"N15 setup FAIL CH{ch} rep {rep}: OPP did not trip OFF")
+            psu.write("DIAG:RISER:FAULT OFF")
+            # Vary phase relative to 25 ms/ch poll cadence (0..45 ms)
+            time.sleep(((rep * 7) % 45) / 1000.0)
+            # Single-line hard case: must return "1" then '0,"No error"' and OUTP?=1
+            psu.write("OUTP:PROT:CLE;*OPC?;OUTP ON;SYST:ERR?")
+            opc_line = psu.ser.readline(timeout=1.5).strip()
+            err_line = psu.ser.readline(timeout=1.5).strip()
+            out_line = psu.query("*WAI;OUTP?")
+            if opc_line != "1" or not err_line.startswith("0,") or out_line != "1":
+                raise RuntimeError(
+                    f"N15 FAIL rep={rep} CH{ch}: opc={opc_line!r} err={err_line!r} out={out_line!r}"
+                )
+            psu.query("OUTP OFF;*OPC?")
+        psu.write("CAL:SEC:STAT ON")
+        print("[PASS] 8. N15 20/20 single-line OUTP:PROT:CLE;*OPC?;OUTP ON;SYST:ERR? passed + N12 WDT-while-ON refused (-200)")
 
         # Clean reset & save default clean settings so unit stays tidy
         psu.write("*RST")

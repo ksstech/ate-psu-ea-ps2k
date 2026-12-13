@@ -1,7 +1,7 @@
 # Stage 3 Implementation & Live Bench Verification Report
 
 **Target Unit:** EA Elektro-Automatik `PS 2342-06B` (Art. `39200120`, S/N `2818700657`, Dual `0–42 V / 6 A / 100 W`)  
-**Firmware Versions (`SYST:FW:VER?`):** `0.5.3,5.07,5.07,0.2.0` — Front `0.5.3` (`LPC1752`), CH1 & CH2 `OpenRiser v5.07` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.0` (`0xB000`, built from `98d1d69`)  
+**Firmware Versions (`SYST:FW:VER?`):** `0.5.4,5.08,5.08,0.2.0` — Front `0.5.4` (`LPC1752`), CH1 & CH2 `OpenRiser v5.08` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.0` (`0xB000`, built from `98d1d69`)  
 **Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`), Rigol `MHO98` oscilloscope (`192.168.1.54:5555`, S/N `MHO9A27AM00026`), and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
 
 ---
@@ -13,11 +13,11 @@ All three MCUs remain 100% reversible to stock (`V3.02` + `V4.06`): factory fron
 | MCU / Region | Address | Size | Used | Free | Role |
 |---|---|---:|---:|---:|---|
 | Front `LPC1752` Bootloader (S0–S1) | `0x0000..0x1FFF` | `8,192` B | `7,776` B | — | **Stock `PS2000T` USB MSC (untouched, read-only)** |
-| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`32,144` B** | **`4,720` B** | Native SCPI-style subset + non-blocking USB TX + ATE fast queries + HMI (`0.5.3`) |
+| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`32,332` B** | **`4,532` B** | Native SCPI-style subset + all-or-nothing USB TX + ACK-aware `*OPC?` + HMI (`0.5.4`) |
 | Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | **`11,968` B** | **`320` B** | Combined Front + selective CH1/CH2 Riser ISP updater (`0.2.0`, `UPD1` — **resident binary built from `98d1d69`** prior to `L3` `sysinit.c` swap; next updater rebuild will bump version to `0.2.1` with `L3` + `L6` `GPREG` clear) |
 | Front `LPC1752` Factory Cal (S14) | `0xE000..0xEFFF` | `4,096` B | `288` B | — | **Stock `FLASH_CAL` (untouched, read-only)** |
 | Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 persistent settings (`*SAV`/`*RCL`, long-press `PRESET`) + committed `CAL`/`QUAD` overlays *(M12 accepted trade-off: single-sector ~100 ms wrap erase every 16 saves; power loss during erase falls back safely to factory cal + defaults)* |
-| Riser `LPC1315` Flash (`CH1` & `CH2`, S0–S7) | `0x0000..0x7FFF` | `32,768` B | **`6,656` B** | **`26,112` B** | Permanent `OpenRiser v5.07` (`NO CRP`, `< 360 ms` cold boot) |
+| Riser `LPC1315` Flash (`CH1` & `CH2`, S0–S7) | `0x0000..0x7FFF` | `32,768` B | **`6,656` B** | **`26,112` B** | Permanent `OpenRiser v5.08` (`NO CRP`, `< 360 ms` cold boot) |
 
 ### Safety & Recovery Guarantees
 - **Front-panel Watchdog & Crash Auto-Recovery:** `4.0 s` `LPC_WWDT` + `HardFault`/boot-fail counter automatically drops into the `0xB000` Resident Updater if an application ever faults or fails to run `>= 2 s`. Empirically verified (`L6`): any AC power-off `>= 1.0 s` clears `LPC_RTC->GPREG` and cold-boots the normal application cleanly.
@@ -178,7 +178,7 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
   - `CAL:QUAD?` / `CAL:QUAD <k2_vset>,<k2_vact>` (`[-500..+500]` symmetric quadratic bow trim)
   - `CAL:SAVE` (persists to wear-leveled Sector 15 NVM)
   - `CAL:DEF` (resets selected channel to factory EEPROM coefficients and saves)
-- **Diagnostics & Test Hooks:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?` (includes `wdt=0|1`, `vmin=`, `ipk=`, `ext=0x..`), `DIAG:RISER:PWM <10|12|13|14>` *(PIN-guarded, both outputs OFF)*, `DIAG:RISER:FAULT <OFF|OPP|OTP,<1..13055>|WDT>` *(PIN-guarded except `OFF`; `10 s` auto-expiry; `WDT` is a guarded bench test hook that stops feeding riser WWDT)*, `DIAG:LINK:DROP <100..5000>` *(PIN-guarded bench test hook that pauses front UART polling for `<ms>`)*
+- **Diagnostics & Test Hooks:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?` (includes `wdt=0|1`, `vmin=`, `ipk=`, `ext=0x..`), `DIAG:RISER:PWM <10|12|13|14>` *(PIN-guarded, both outputs OFF)*, `DIAG:RISER:FAULT <OFF|OPP|OTP,<1..13055>|WDT>` *(PIN-guarded except `OFF`; `10 s` auto-expiry; `WDT` is a guarded bench test hook refused while the target channel is ON)*, `DIAG:LINK:DROP <100..5000>` *(PIN-guarded bench test hook that pauses front UART polling for `<ms>`)*
 
 ### 4.1 Tracking Contract & Remote-Mode Rule (`M3`, `A3`, `A2`)
 - **Tracking Enable (`TRACKING` key or `OUTP:TRAC ON`):**

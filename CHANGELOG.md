@@ -2,6 +2,26 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.24 - 2026-12-13 (Audit Round 4 Maintenance Release: Front 0.5.4 + OpenRiser v5.08 — N15, N4, N5, N6, N12, N13 & Tool Polish)
+
+- **`OpenRiser v5.08` (`N13`, `firmware/riser/main.c`):**
+  - On OFF-only PWM timer reconfiguration (`do_reconf`), preloads `V_set` MR with `0` whenever `s_v_slew_cps > 0` (matching the `M7` main-loop `v_eff` rule).
+  - Built (`6,656 / 32,768` B, `26,112` B free, `CRP@0x2FC=0xFFFFFFFF`, `CRC32=0x3AD7CD6A`, zero warnings) and flashed to CH1 (`4.47 s`) and CH2 (`4.45 s`).
+- **`Front 0.5.4` (`N15`, `N4`, `N5`, `N6`, `N12`):**
+  - **`N15` (`firmware/app/riser_link.{h,c}`):** Tracks `ack_poll_rx_cnt` / `ack_wait_fresh` when `RCTRL_ACK` is transmitted so `riser_wait_opc()` requires one additional post-ACK fresh `0x17` frame before returning, guaranteeing single-line `OUTP:PROT:CLE;*OPC?;OUTP ON;SYST:ERR?` never sees stale pre-ACK fault bits.
+  - **`N4` & `N5` (`firmware/app/usb_cdc_app.c`):** `usb_cdc_write()` now checks `tx_ring_free()` for all-or-nothing per-call enqueueing and counts dropped bytes in `s_tx_drop_cnt`; `on_set_ctrl_line()` flushes queued TX only on a `1 -> 0` DTR edge and never clears an armed `s_tx_busy`; `on_set_line_code()` leaves queued TX and `s_tx_busy` intact.
+  - **`N6` (`firmware/app/riser_link.c`, `firmware/app/scpi.c`):** `riser_wait_opc()` waits only for live `comm_ok` channels (returning `false` if both are offline), and `*OPC?` always returns `1` per IEEE 488.2 while queueing `-300` on timeout.
+  - **`N12` (`firmware/app/scpi.c`):** `DIAG:RISER:FAULT WDT` now refuses execution (`-200`) while the target channel is ON.
+  - Built (`32,332 / 36,864` B, `4,532` B free, `CRC32=0x80A1E143`, zero warnings) and flashed via page-0-last `tools/flash_front.py` (`10.69 s`).
+- **Tooling & Live HIL Verification (`tools/cal_voltage_dmm.py`, `tools/test_inc2_ate.py`, `tools/test_inc3_scope.py`):**
+  - `N1` follow-up: extracted shared `fit_voltage_cal()` used by both `main()` and `run_self_test()`, tested linear refit from active stale `k2_old` through the production fit path (`SELF-TEST PASS!`), and verified `CAL:QUAD?` in linear `--cold-verify`.
+  - Fixed Rigol MHO98 `-108` command error toast in `tools/test_inc3_scope.py` (`:MEAS:CLE ALL` → `:MEAS:CLE`).
+  - Live `tools/test_inc2_ate.py` **8/8 PASS** on `0.5.4,5.08,5.08,0.2.0` (`txdrop=0 -> 5433` bytes across 12.8 s USB read-stall with `OUT2 = 4.99867..5.00174 V`, **20/20** single-line `OUTP:PROT:CLE;*OPC?;OUTP ON;SYST:ERR?` across CH1 & CH2, `N12` WDT-while-ON `-200`), plus live `N13` PWM12+slew turn-on check (`0.825 V` at `350 ms`).
+- **Files Updated:**
+  - `firmware/riser/main.c`, `firmware/app/usb_cdc_app.c`, `firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`
+  - `tools/cal_voltage_dmm.py`, `tools/test_inc2_ate.py`, `tools/test_inc3_scope.py`
+  - `README.md`, `docs/stage3-bench-verification.md`, `CHANGELOG.md`
+
 ## 0.0.23 - 2026-12-13 (Audit Round 3 Sign-Off Polish: Front 0.5.3 — N1/N2/N3 fixes, N7 cold-ambient analysis, N9/N11 versioned scope figures, N10/N8/N12/N14 docs)
 
 - **`N1` (`tools/cal_voltage_dmm.py`):** Linear calibration mode now explicitly writes `CAL:QUAD 0,0` so previously active quadratic bow coefficients are never double-applied; added `N1` regression case to `--self-test` (`VSET err=0 vs stale-k2 24`, `VACT err=1.0 vs stale-k2 24.0`, `SELF-TEST PASS!`).

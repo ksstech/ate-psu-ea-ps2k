@@ -466,7 +466,13 @@ static void poll_one_channel(uint8_t ch) {
             c->comm_fault = false;
         }
 
-        if (c->ack_req) c->ack_req = false;
+        if (c->ack_req) {
+            c->ack_req         = false;
+            c->ack_wait_fresh  = true;
+            c->ack_poll_rx_cnt = c->rx_ok_cnt;
+        } else if (c->ack_wait_fresh && c->rx_ok_cnt > c->ack_poll_rx_cnt) {
+            c->ack_wait_fresh  = false;
+        }
         // Sync out_req off if riser tripped an alarm (M3: couple partner OFF in tracking mode)
         if (c->status & RSTAT_ALARM_MASK) {
             c->out_req = false;
@@ -493,8 +499,9 @@ void riser_link_poll(void) {
     s_poll_ch ^= 1U;
 }
 
-// M10 + R3: wait until both channels flush dirty flags & complete a fresh 0x17, pumping WDT/keypad/poll
+// M10 + R3 + N6 + N15: wait until live comm_ok channels flush dirty/ACK flags & receive fresh 0x17
 bool riser_wait_opc(uint32_t timeout_ms) {
+    if (!g_ch[0].comm_ok && !g_ch[1].comm_ok) return false;
     uint32_t start_ok[2] = { g_ch[0].rx_ok_cnt, g_ch[1].rx_ok_cnt };
     uint32_t t0 = millis();
     uint32_t last_k = t0;
@@ -507,9 +514,13 @@ bool riser_wait_opc(uint32_t timeout_ms) {
             keypad_poll_ms(dt);
         }
         riser_link_poll();
-        bool done0 = (!g_ch[0].ovp_dirty && !g_ch[0].ocp_dirty && !g_ch[0].ack_req &&
+        bool done0 = !g_ch[0].comm_ok ||
+                     (!g_ch[0].ovp_dirty && !g_ch[0].ocp_dirty &&
+                      !g_ch[0].ack_req && !g_ch[0].ack_wait_fresh &&
                       g_ch[0].rx_ok_cnt > start_ok[0]);
-        bool done1 = (!g_ch[1].ovp_dirty && !g_ch[1].ocp_dirty && !g_ch[1].ack_req &&
+        bool done1 = !g_ch[1].comm_ok ||
+                     (!g_ch[1].ovp_dirty && !g_ch[1].ocp_dirty &&
+                      !g_ch[1].ack_req && !g_ch[1].ack_wait_fresh &&
                       g_ch[1].rx_ok_cnt > start_ok[1]);
         if (done0 && done1) return true;
     }
@@ -667,7 +678,8 @@ bool psu_set_output(uint8_t ch, bool on) {
 
 void psu_ack_alarms(uint8_t ch) {
     if (ch > 1) return;
-    g_ch[ch].ack_req = true;
+    g_ch[ch].ack_req        = true;
+    g_ch[ch].ack_wait_fresh = false;
     if (g_ch[ch].reset_fault && g_ch[ch].riser_fw >= 506U) {
         (void)riser_set_u16_obj(ch, 0x22, 0U); // Clear latched riser WDT flag once acknowledged
     }

@@ -36,6 +36,7 @@ static volatile uint16_t s_tx_tail     = 0;
 static volatile bool     s_tx_busy     = false;
 static volatile uint32_t s_tx_drop_cnt = 0;
 static volatile bool     s_connected   = false;
+static volatile bool     s_prev_dtr    = false;
 
 void USB_IRQHandler(void) {
     USBD_API->hw->ISR(s_hUsb);
@@ -55,6 +56,10 @@ USB_INTERFACE_DESCRIPTOR *find_IntfDesc(const uint8_t *pDesc, uint32_t intfClass
 
 static uint16_t rx_ring_free(void) {
     return (uint16_t)(RX_RING_SZ - 1 - ((s_rx_head - s_rx_tail) & RX_RING_MASK));
+}
+
+static uint16_t tx_ring_free(void) {
+    return (uint16_t)(TX_RING_SZ - 1U - ((s_tx_head - s_tx_tail) & TX_RING_MASK));
 }
 
 static void usb_tx_kick_locked(void) {
@@ -105,16 +110,18 @@ static ErrorCode_t bulk_out_hdlr(USBD_HANDLE_T hUsb, void *data, uint32_t event)
 static ErrorCode_t on_set_line_code(USBD_HANDLE_T hCDC, CDC_LINE_CODING *lc) {
     (void)hCDC; (void)lc;
     s_connected = true;
-    s_tx_busy   = false;
-    s_tx_head   = s_tx_tail;
     return LPC_OK;
 }
 
 static ErrorCode_t on_set_ctrl_line(USBD_HANDLE_T hCDC, uint16_t state) {
     (void)hCDC;
-    s_connected = (state & 1) != 0;
-    s_tx_head   = s_tx_tail;
-    if (s_connected) s_tx_busy = false;
+    bool dtr = (state & 1U) != 0U;
+    if (s_prev_dtr && !dtr) {
+        s_tx_head = s_tx_tail; // N5: flush queued TX only on DTR 1->0; never clear armed s_tx_busy
+    }
+    s_prev_dtr  = dtr;
+    s_connected = dtr;
+    if (dtr) usb_tx_kick_locked();
     return LPC_OK;
 }
 
@@ -181,20 +188,19 @@ int usb_cdc_getc(void) {
     return c;
 }
 
-// Non-blocking TX enqueue (H3 + A1): ISR drains ring, drops & counts on full, never blocks main loop
+// Non-blocking all-or-nothing TX enqueue (H3 + A1 + N4): never truncates mid-line, counts dropped bytes
 bool usb_cdc_write(const uint8_t *buf, uint32_t len) {
     if (!s_connected || len == 0U) return false;
     bool ok = true;
     NVIC_DisableIRQ(USB_IRQn);
-    for (uint32_t i = 0; i < len; i++) {
-        uint16_t next = (uint16_t)((s_tx_head + 1U) & TX_RING_MASK);
-        if (next == s_tx_tail) {
-            s_tx_drop_cnt++;
-            ok = false;
-            break;
+    if (len > (uint32_t)tx_ring_free()) {
+        s_tx_drop_cnt += len;
+        ok = false;
+    } else {
+        for (uint32_t i = 0; i < len; i++) {
+            s_tx_ring[s_tx_head] = buf[i];
+            s_tx_head = (uint16_t)((s_tx_head + 1U) & TX_RING_MASK);
         }
-        s_tx_ring[s_tx_head] = buf[i];
-        s_tx_head = next;
     }
     usb_tx_kick_locked();
     NVIC_EnableIRQ(USB_IRQn);

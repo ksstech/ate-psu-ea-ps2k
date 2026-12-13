@@ -61,6 +61,8 @@ typedef struct {
 
     bool     out_req;
     bool     ack_req;
+    bool     ack_wait_fresh;  // N15: waiting for post-ACK fresh 0x17 frame
+    uint32_t ack_poll_rx_cnt; // N15: rx_ok_cnt of poll that carried RCTRL_ACK
     uint16_t v_set_raw;
     uint16_t i_set_raw;
     uint16_t ovp_raw;

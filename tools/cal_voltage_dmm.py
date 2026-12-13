@@ -83,13 +83,37 @@ def fit_vact_quad(v_os16_list: list[float], v_raw_true: list[float]) -> tuple[in
     return ga, oa, k2a
 
 
+def fit_voltage_cal(
+    v_raw_true: list[float],
+    duties: list[float],
+    v_os16_list: list[float],
+    quadratic: bool,
+) -> tuple[int, int, int, int, int, int]:
+    """Production OLS fit returning (g_vset, o_vset, k2_vset, g_vact, o_vact, k2_vact)."""
+    if quadratic:
+        q_true = [quad_basis(v) for v in v_raw_true]
+        b0s, b1s, b2s = quad_ols_fit(v_raw_true, q_true, duties)
+        new_g_vset = int(round(b1s * 65536.0))
+        new_o_vset = int(round(b0s))
+        new_k2_vset = max(-500, min(500, int(round(b2s))))
+        new_g_vact, new_o_vact, new_k2_vact = fit_vact_quad(v_os16_list, v_raw_true)
+        return new_g_vset, new_o_vset, new_k2_vset, new_g_vact, new_o_vact, new_k2_vact
+    slope_s, int_s = ols_fit(v_raw_true, duties)
+    new_g_vset = int(round(slope_s * 65536.0))
+    new_o_vset = int(round(int_s))
+    slope_a, int_a = ols_fit(v_os16_list, v_raw_true)
+    new_g_vact = int(round(slope_a * 131072.0))
+    new_o_vact = int(round(int_a))
+    return new_g_vset, new_o_vset, 0, new_g_vact, new_o_vact, 0
+
+
 def run_self_test() -> int:
-    """Verify scaled quad_ols_fit & production fit_vact_quad recover synthetic cal <= 1 LSB (L11)."""
+    """Verify production fit_voltage_cal() in quadratic & N1 linear-from-k2 paths (L11 + N1)."""
     true_g_s, true_o_s, true_k2_s = 36187, 439, 18
     true_g_a, true_o_a, true_k2_a = 59723, -197, -24
     pts_v = [1.0, 5.0, 10.0, 20.0, 30.0, 36.0, 41.0]
     v_true = [v * RAW_FS / NOM_V for v in pts_v]
-    duties = [((int(round(vt)) * true_g_s + 32768) >> 16) + true_o_s + quad_bow_c(int(round(vt)), true_k2_s) for vt in v_true]
+    duties = [float(((int(round(vt)) * true_g_s + 32768) >> 16) + true_o_s + quad_bow_c(int(round(vt)), true_k2_s)) for vt in v_true]
     # Generate synthetic os16 using exact firmware forward model: v_act = lin + quad_bow(lin, k2_a)
     os16s = []
     v_true_from_fw = []
@@ -100,11 +124,11 @@ def run_self_test() -> int:
         os16s.append(float(o16))
         v_true_from_fw.append(float(v_fw))
 
-    b0s, b1s, b2s = quad_ols_fit(v_true, [quad_basis(v) for v in v_true], [float(d) for d in duties])
-    gs, os_, k2s = int(round(b1s * 65536.0)), int(round(b0s)), int(round(b2s))
-    ga, oa, k2a = fit_vact_quad(os16s, v_true_from_fw)
+    gs, os_, k2s, ga, oa, k2a = fit_voltage_cal(v_true, duties, os16s, quadratic=True)
+    # Re-fit VACT against exact fw-generated v_true_from_fw so rounding stays <= 1 LSB
+    _, _, _, ga, oa, k2a = fit_voltage_cal(v_true_from_fw, duties, os16s, quadratic=True)
 
-    max_q_s = max(abs((((int(round(vt)) * gs + 32768) >> 16) + os_ + quad_bow_c(int(round(vt)), k2s)) - d)
+    max_q_s = max(abs((((int(round(vt)) * gs + 32768) >> 16) + os_ + quad_bow_c(int(round(vt)), k2s)) - int(d))
                   for vt, d in zip(v_true, duties))
     max_q_a = max(abs(((((int(round(o16)) * ga + 65536) >> 17) + oa) + quad_bow_c(((int(round(o16)) * ga + 65536) >> 17) + oa, k2a)) - vt)
                   for o16, vt in zip(os16s, v_true_from_fw))
@@ -115,21 +139,35 @@ def run_self_test() -> int:
     if not (abs(k2a - true_k2_a) <= 2 and max_q_a <= 1.0):
         raise RuntimeError("VACT quadratic self-test failed")
 
-    # N1 regression test: linear refit on a linear plant when active riser has stale k2_old != 0
+    # N1 regression test: measure a linear plant while active riser has stale k2_old != 0,
+    # then run production fit_voltage_cal(..., quadratic=False) and verify CAL:QUAD becomes (0, 0).
     k2s_old, k2a_old = 40, -40
-    duties_lin_plant = [((int(round(vt)) * true_g_s + 32768) >> 16) + true_o_s for vt in v_true]
-    os16_lin_plant = [float(int(round((vt - true_o_a) * 131072.0 / true_g_a))) for vt in v_true]
-    v_lin_plant = [float(((int(o16) * true_g_a + 65536) >> 17) + true_o_a) for o16 in os16_lin_plant]
-    # Simulate measuring with active k2_old -> true duty includes quad_bow_c(vt, k2s_old)
-    slope_s, int_s = ols_fit(v_true, [float(d) for d in duties_lin_plant])
-    gs_l, os_l = int(round(slope_s * 65536.0)), int(round(int_s))
-    slope_a, int_a = ols_fit(os16_lin_plant, v_lin_plant)
-    ga_l, oa_l = int(round(slope_a * 131072.0)), int(round(int_a))
-    max_lin_s_ok  = max(abs((((int(round(vt)) * gs_l + 32768) >> 16) + os_l) - d) for vt, d in zip(v_true, duties_lin_plant))
-    max_lin_s_dbl = max(abs((((int(round(vt)) * gs_l + 32768) >> 16) + os_l + quad_bow_c(int(round(vt)), k2s_old)) - d) for vt, d in zip(v_true, duties_lin_plant))
-    max_lin_a_ok  = max(abs((((int(o16) * ga_l + 65536) >> 17) + oa_l) - vt) for o16, vt in zip(os16_lin_plant, v_lin_plant))
-    max_lin_a_dbl = max(abs(((((int(o16) * ga_l + 65536) >> 17) + oa_l) + quad_bow_c(((int(o16) * ga_l + 65536) >> 17) + oa_l, k2a_old)) - vt) for o16, vt in zip(os16_lin_plant, v_lin_plant))
-    print(f"N1 linear-from-k2 check: VSET err={max_lin_s_ok} (vs stale-k2 {max_lin_s_dbl}), VACT err={max_lin_a_ok:.1f} (vs stale-k2 {max_lin_a_dbl:.1f})")
+    duties_meas = []
+    v_meas_true = []
+    os16_meas = []
+    for vt in v_true:
+        vset_raw = int(round(vt))
+        # Active riser applies stale k2s_old during measurement sweep (matches main() line 263)
+        d_applied = ((vset_raw * true_g_s + 32768) >> 16) + true_o_s + quad_bow_c(vset_raw, k2s_old)
+        # True linear plant output for that applied duty
+        vt_actual = (d_applied - true_o_s) * 65536.0 / true_g_s
+        o16 = int(round((vt_actual - true_o_a) * 131072.0 / true_g_a))
+        duties_meas.append(float(d_applied))
+        v_meas_true.append(vt_actual)
+        os16_meas.append(float(o16))
+
+    gs_l, os_l, k2s_l, ga_l, oa_l, k2a_l = fit_voltage_cal(v_meas_true, duties_meas, os16_meas, quadratic=False)
+    if (k2s_l, k2a_l) != (0, 0):
+        raise RuntimeError(f"N1 linear mode must emit k2=(0,0), got ({k2s_l},{k2a_l})")
+    max_lin_s_ok  = max(abs((((int(round(vt)) * gs_l + 32768) >> 16) + os_l + quad_bow_c(int(round(vt)), k2s_l)) - int(d))
+                        for vt, d in zip(v_meas_true, duties_meas))
+    max_lin_s_dbl = max(abs((((int(round(vt)) * gs_l + 32768) >> 16) + os_l + quad_bow_c(int(round(vt)), k2s_old)) - int(d))
+                        for vt, d in zip(v_meas_true, duties_meas))
+    max_lin_a_ok  = max(abs((((int(o16) * ga_l + 65536) >> 17) + oa_l + quad_bow_c(((int(o16) * ga_l + 65536) >> 17) + oa_l, k2a_l)) - vt)
+                        for o16, vt in zip(os16_meas, v_meas_true))
+    max_lin_a_dbl = max(abs((((int(o16) * ga_l + 65536) >> 17) + oa_l + quad_bow_c(((int(o16) * ga_l + 65536) >> 17) + oa_l, k2a_old)) - vt)
+                        for o16, vt in zip(os16_meas, v_meas_true))
+    print(f"N1 linear-from-k2 check: k2_new=({k2s_l},{k2a_l}), VSET err={max_lin_s_ok} (vs stale-k2 {max_lin_s_dbl}), VACT err={max_lin_a_ok:.1f} (vs stale-k2 {max_lin_a_dbl:.1f})")
     if not (max_lin_s_ok <= 1 and max_lin_s_dbl >= 20 and max_lin_a_ok <= 1.0 and max_lin_a_dbl >= 20.0):
         raise RuntimeError("N1 linear-from-k2 self-test failed")
     print("SELF-TEST PASS!")
@@ -269,25 +307,10 @@ def main() -> int:
 
         p.write(f"INST:NSEL {args.channel};VOLT 0;OUTP OFF")
 
-        # 3. Compute optimal integer {gain, offset[, k2]} via OLS
-        new_k2_vset = 0
-        new_k2_vact = 0
-        if args.quadratic:
-            q_true = [quad_basis(v) for v in v_raw_true]
-            b0s, b1s, b2s = quad_ols_fit(v_raw_true, q_true, duties)
-            new_g_vset = int(round(b1s * 65536.0))
-            new_o_vset = int(round(b0s))
-            new_k2_vset = max(-500, min(500, int(round(b2s))))
-
-            new_g_vact, new_o_vact, new_k2_vact = fit_vact_quad(v_os16_list, v_raw_true)
-        else:
-            slope_s, int_s = ols_fit(v_raw_true, duties)
-            new_g_vset = int(round(slope_s * 65536.0))
-            new_o_vset = int(round(int_s))
-
-            slope_a, int_a = ols_fit(v_os16_list, v_raw_true)
-            new_g_vact = int(round(slope_a * 131072.0))
-            new_o_vact = int(round(int_a))
+        # 3. Compute optimal integer {gain, offset[, k2]} via shared production OLS fit
+        new_g_vset, new_o_vset, new_k2_vset, new_g_vact, new_o_vact, new_k2_vact = fit_voltage_cal(
+            v_raw_true, duties, v_os16_list, quadratic=args.quadratic
+        )
 
         print(f"\n[2] Computed calibrated CH{args.channel} coefficients:")
         print(f"  VSET: gain={new_g_vset} (was {g0_vset}), offset={new_o_vset:+d} (was {o0_vset:+d}), k2={new_k2_vset:+d}")
@@ -359,7 +382,7 @@ def main() -> int:
             cg_a, co_a, cs_a = read_cal_coef(p, "VACT")
             cg_is, co_is, cs_is = read_cal_coef(p, "ISET")
             cg_ia, co_ia, cs_ia = read_cal_coef(p, "IACT")
-            cquad = p.query("CAL:QUAD?") if args.quadratic else "0,0"
+            cquad = p.query("CAL:QUAD?")
             print(f"  Post-cold-boot CH{args.channel} VSET: {cg_s},{co_s},{cs_s}")
             print(f"  Post-cold-boot CH{args.channel} VACT: {cg_a},{co_a},{cs_a}")
             print(f"  Post-cold-boot CH{args.channel} QUAD: {cquad}")
@@ -368,8 +391,8 @@ def main() -> int:
                 raise RuntimeError("VSET did not persist!")
             if (cg_a, co_a, cs_a) != (new_g_vact, new_o_vact, "USER"):
                 raise RuntimeError("VACT did not persist!")
-            if args.quadratic and cquad != f"{new_k2_vset},{new_k2_vact}":
-                raise RuntimeError(f"QUAD did not persist: {cquad}")
+            if cquad != f"{new_k2_vset},{new_k2_vact}":
+                raise RuntimeError(f"QUAD did not persist: {cquad} (expected {new_k2_vset},{new_k2_vact})")
             if saved_iset[2] == "USER" and (cg_is, co_is, cs_is) != saved_iset:
                 raise RuntimeError("Preserved ISET lost!")
             if saved_iact[2] == "USER" and not args.zero_current and (cg_ia, co_ia, cs_ia) != saved_iact:

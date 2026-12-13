@@ -7,7 +7,7 @@
 const uint32_t OscRateIn = 12000000;
 const uint32_t ExtRateIn = 0;
 
-#define RISER_OPEN_FW_VER 507U   // 0x01FB = OpenRiser v5.07 (M6 pre-median 180 Hz peaks + M7 zeroed-ref slew start)
+#define RISER_OPEN_FW_VER 508U   // 0x01FC = OpenRiser v5.08 (N13 zeroed V_set preload on OFF PWM reconf + slew)
 
 // Status bits (exact match with stock V4.06 0x17 frame)
 #define RSTAT_OUT_ON      (1U << 0)
@@ -899,7 +899,8 @@ int main(void) {
         __enable_irq();
 
         if (do_reconf) {
-            pwm_configure_timers(req_bits, s_v_set, s_i_set, s_therm_pwm);
+            uint16_t v_init = (s_v_slew_cps > 0U) ? 0U : s_v_set; // N13: keep V_set=0 while OFF with slew enabled
+            pwm_configure_timers(req_bits, v_init, s_i_set, s_therm_pwm);
         }
 
         // Scan all 5 ADC channels into local buffers for coherent publication (A5) & 180 Hz peaks (M6)

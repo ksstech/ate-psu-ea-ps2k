@@ -105,7 +105,7 @@ def main():
         scope.write(":TRIG:MODE EDGE")
         scope.write(":TRIG:EDGE:SOUR CHAN1")
         scope.write(":TRIG:EDGE:SLOP POS")
-        scope.write(":MEAS:CLE ALL")
+        scope.write(":MEAS:CLE")
         scope.write(":MEAS:ITEM VMAX,CHAN1")
         scope.write(":MEAS:ITEM VMIN,CHAN1")
 
