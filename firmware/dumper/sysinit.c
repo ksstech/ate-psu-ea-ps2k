@@ -19,8 +19,9 @@ static const PINMUX_GRP_T s_pinmux[] = {
 
 void SystemInit(void) {
     Chip_IOCON_SetPinMuxing(LPC_IOCON, s_pinmux, sizeof(s_pinmux) / sizeof(s_pinmux[0]));
-    Chip_SetupXtalClocking(); // 12 MHz XTAL -> 96 MHz CCLK
+    // L3: raise flash wait states BEFORE switching PLL from 48 MHz (PS2000T) to 96 MHz
     Chip_SYSCTL_SetFLASHAccess(FLASHTIM_100MHZ_CPU);
+    Chip_SetupXtalClocking(); // 12 MHz XTAL -> 96 MHz CCLK
 }
 
 void SysTick_Handler(void) {

@@ -90,6 +90,7 @@ extern bool           g_remote;
 
 void     riser_link_init(void);
 void     riser_link_poll(void);
+bool     riser_wait_opc(uint32_t timeout_ms);
 void     riser_link_shutdown_all(void);
 
 uint32_t psu_raw_to_mv(uint16_t raw);

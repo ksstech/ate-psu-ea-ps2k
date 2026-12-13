@@ -93,23 +93,26 @@ static uint16_t read_raw_keys(void) {
     return m;
 }
 
-// 25 ms per-key integration debounce called from 1 ms main loop tick
-void keypad_poll_1ms(void) {
+// 25 ms per-key integration debounce advancing by actual elapsed ms (A4)
+void keypad_poll_ms(uint32_t dt_ms) {
+    if (dt_ms == 0U) return;
+    if (dt_ms > 25U) dt_ms = 25U;
     uint16_t raw = read_raw_keys();
     for (uint8_t i = 0; i < 9; i++) {
         uint16_t bit = (uint16_t)(1U << i);
         if (raw & bit) {
-            if (s_key_cnt[i] < 25) {
-                s_key_cnt[i]++;
-                if (s_key_cnt[i] == 25 && !(s_key_stable & bit)) {
+            if (s_key_cnt[i] < 25U) {
+                uint32_t next = (uint32_t)s_key_cnt[i] + dt_ms;
+                s_key_cnt[i] = (next >= 25U) ? 25U : (uint8_t)next;
+                if (s_key_cnt[i] == 25U && !(s_key_stable & bit)) {
                     s_key_stable  |= bit;
                     s_key_pressed |= bit;
                 }
             }
         } else {
-            if (s_key_cnt[i] > 0) {
-                s_key_cnt[i]--;
-                if (s_key_cnt[i] == 0) {
+            if (s_key_cnt[i] > 0U) {
+                s_key_cnt[i] = (dt_ms >= s_key_cnt[i]) ? 0U : (uint8_t)(s_key_cnt[i] - dt_ms);
+                if (s_key_cnt[i] == 0U) {
                     s_key_stable &= (uint16_t)~bit;
                 }
             }

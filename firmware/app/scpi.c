@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR     "0.5.2-rc1"
+#define FW_VERSION_STR     "0.5.2-rc2"
 #define FWUP_TOKEN         "A55A1234"
 #define CAL_SEC_PIN        "2342"
 #define CAL_SEC_TIMEOUT_MS 300000U // Auto-relock CAL:SEC after 5 minutes of inactivity
@@ -24,17 +24,22 @@ static uint32_t s_cal_unlock_ms = 0;
 
 static const uint8_t k_cal_slot_to_riser[4] = { 0, 1, 4, 5 }; // VSET, ISET, VACT, IACT
 
-// 8-entry SCPI error queue
-#define ERR_Q_SZ 8
+// Full 8-entry SCPI error queue with -350 overflow semantics (L4)
+#define ERR_Q_SZ 8U
 static int16_t s_err_q[ERR_Q_SZ];
 static uint8_t s_err_head = 0;
 static uint8_t s_err_tail = 0;
+static uint8_t s_err_cnt  = 0;
 
 static void err_push(int16_t code) {
-    uint8_t next = (uint8_t)((s_err_head + 1U) & (ERR_Q_SZ - 1U));
-    if (next != s_err_tail) {
+    if (s_err_cnt < ERR_Q_SZ) {
         s_err_q[s_err_head] = code;
-        s_err_head = next;
+        s_err_head = (uint8_t)((s_err_head + 1U) & (ERR_Q_SZ - 1U));
+        s_err_cnt++;
+    } else {
+        // SCPI-99: replace last queued entry with -350 ("Queue overflow")
+        uint8_t last = (uint8_t)((s_err_head + ERR_Q_SZ - 1U) & (ERR_Q_SZ - 1U));
+        s_err_q[last] = -350;
     }
     if (code <= -100 && code > -200)      s_esr |= (1U << 5); // CME
     else if (code <= -200 && code > -300) s_esr |= (1U << 4); // EXE
@@ -59,15 +64,33 @@ static bool cal_is_unlocked(void) {
 }
 
 static int16_t err_pop(void) {
-    if (s_err_head == s_err_tail) return 0;
+    if (s_err_cnt == 0U) return 0;
     int16_t code = s_err_q[s_err_tail];
     s_err_tail = (uint8_t)((s_err_tail + 1U) & (ERR_Q_SZ - 1U));
+    s_err_cnt--;
     return code;
 }
 
 static void err_clear(void) {
-    s_err_head = s_err_tail = 0;
+    s_err_head = s_err_tail = s_err_cnt = 0;
     s_esr = 0;
+}
+
+static const char *err_msg(int16_t e) {
+    static const struct { int16_t code; const char *str; } k_tbl[] = {
+        {    0, "0,\"No error\"\r\n" },
+        { -100, "-100,\"Command error\"\r\n" },
+        { -200, "-200,\"Execution error\"\r\n" },
+        { -222, "-222,\"Data out of range\"\r\n" },
+        { -300, "-300,\"Device-specific error\"\r\n" },
+        { -310, "-310,\"System error\"\r\n" },
+        { -350, "-350,\"Queue overflow\"\r\n" },
+        { -363, "-363,\"Input buffer overrun\"\r\n" },
+    };
+    for (size_t i = 0; i < sizeof(k_tbl) / sizeof(k_tbl[0]); i++) {
+        if (k_tbl[i].code == e) return k_tbl[i].str;
+    }
+    return "-200,\"Execution error\"\r\n";
 }
 
 static char up_ch(char c) {
@@ -89,22 +112,28 @@ static int parse_cal_slot(const char *name) {
     return -1;
 }
 
-static bool parse_i32_dec(const char *s, int32_t *out) {
-    if (!s) return false;
+// Overflow-safe decimal int32 parser (M5): returns 0=OK, -100=syntax, -222=overflow
+static int parse_i32_dec(const char *s, int32_t *out) {
+    if (!s) return -100;
     while (*s == ' ' || *s == '\t') s++;
     bool neg = false;
     if (*s == '-') { neg = true; s++; }
     else if (*s == '+') { s++; }
-    if (*s < '0' || *s > '9') return false;
-    uint32_t v = 0;
+    if (*s < '0' || *s > '9') return -100;
+    int64_t v = 0;
+    bool ovf = false;
     while (*s >= '0' && *s <= '9') {
-        v = v * 10U + (uint32_t)(*s - '0');
+        if (!ovf) {
+            v = v * 10 + (int64_t)(*s - '0');
+            if ((!neg && v > 2147483647LL) || (neg && v > 2147483648LL)) ovf = true;
+        }
         s++;
     }
     while (*s == ' ' || *s == '\t') s++;
-    if (*s != '\0') return false;
-    *out = neg ? -(int32_t)v : (int32_t)v;
-    return true;
+    if (*s != '\0') return -100;
+    if (ovf) return -222;
+    *out = neg ? (int32_t)(-v) : (int32_t)v;
+    return 0;
 }
 
 static void put_i32(int32_t v) {
@@ -112,44 +141,58 @@ static void put_i32(int32_t v) {
     else       { usb_cdc_put_u32((uint32_t)v); }
 }
 
-// Parse fixed-point decimal (e.g. "12.345", "5", ".5") into signed milli-units
-static bool parse_milli(const char *s, int32_t *out) {
+// Overflow-safe fixed-point decimal parser (M5): returns 0=OK, -100=syntax/unit, -222=overflow
+static int parse_milli(const char *s, int32_t *out, char expect_unit) {
+    if (!s) return -100;
     while (*s == ' ' || *s == '\t') s++;
-    if (!*s) return false;
+    if (!*s) return -100;
     bool neg = false;
     if (*s == '-') { neg = true; s++; }
     else if (*s == '+') { s++; }
 
     bool got_digit = false;
-    int32_t whole = 0;
+    bool ovf = false;
+    int64_t whole = 0;
     while (*s >= '0' && *s <= '9') {
         got_digit = true;
-        if (whole < 1000000) whole = whole * 10 + (*s - '0');
+        if (!ovf) {
+            whole = whole * 10 + (int64_t)(*s - '0');
+            if (whole > 1000000LL) ovf = true;
+        }
         s++;
     }
-    int32_t frac = 0;
+    int64_t frac = 0;
     int32_t mult = 100;
+    bool round_up = false;
+    bool got_4th  = false;
     if (*s == '.') {
         s++;
         while (*s >= '0' && *s <= '9') {
             got_digit = true;
             if (mult > 0) {
-                frac += (*s - '0') * mult;
+                frac += (int64_t)(*s - '0') * mult;
                 mult /= 10;
+            } else if (!got_4th) {
+                got_4th  = true;
+                round_up = (*s >= '5');
             }
             s++;
         }
     }
-    if (!got_digit) return false;
-    // Allow optional trailing unit letter (V/A) or whitespace
+    if (!got_digit) return -100;
     while (*s == ' ' || *s == '\t') s++;
-    if (*s == 'V' || *s == 'v' || *s == 'A' || *s == 'a') s++;
-    while (*s == ' ' || *s == '\t') s++;
-    if (*s != '\0') return false;
-
-    int32_t val = whole * 1000 + frac;
-    *out = neg ? -val : val;
-    return true;
+    if (*s != '\0') {
+        if (expect_unit != '\0' && up_ch(*s) == expect_unit) {
+            s++;
+            while (*s == ' ' || *s == '\t') s++;
+        }
+        if (*s != '\0') return -100;
+    }
+    if (ovf) return -222;
+    int64_t val = whole * 1000LL + frac + (round_up ? 1LL : 0LL);
+    if (val > 2147483647LL) return -222;
+    *out = neg ? (int32_t)(-val) : (int32_t)val;
+    return 0;
 }
 
 static bool parse_bool_arg(const char *s, bool *out) {
@@ -304,15 +347,31 @@ static void exec_one(char *cmd) {
         return;
     }
     if (ieq(cmd, "*CLS")) { err_clear(); return; }
-    if (ieq(cmd, "*OPC")) { s_esr |= 1U; return; }
-    if (ieq(cmd, "*OPC?")) { usb_cdc_puts("1\r\n"); return; }
+    if (ieq(cmd, "*WAI")) {
+        if (!riser_wait_opc(400U)) err_push(-300);
+        return;
+    }
+    if (ieq(cmd, "*OPC")) {
+        if (riser_wait_opc(400U)) s_esr |= 1U;
+        else err_push(-300);
+        return;
+    }
+    if (ieq(cmd, "*OPC?")) {
+        if (riser_wait_opc(400U)) {
+            usb_cdc_puts("1\r\n");
+        } else {
+            err_push(-300);
+            usb_cdc_puts("0\r\n");
+        }
+        return;
+    }
     if (ieq(cmd, "*ESR?")) {
         usb_cdc_put_u32(s_esr); usb_cdc_puts("\r\n");
         s_esr = 0;
         return;
     }
     if (ieq(cmd, "*STB?")) {
-        uint8_t stb = (s_err_head != s_err_tail) ? 0x04U : 0x00U;
+        uint8_t stb = (s_err_cnt > 0U) ? 0x04U : 0x00U;
         if (s_esr) stb |= 0x20U;
         usb_cdc_put_u32(stb); usb_cdc_puts("\r\n");
         return;
@@ -323,19 +382,14 @@ static void exec_one(char *cmd) {
     }
     if (ieq(cmd, "*RCL")) {
         if (g_nvm_slot >= 16U) { err_push(-200); return; }
+        g_remote = true;
         psu_nvm_apply_settings();
         return;
     }
 
     // --- System Subsystem ---
     if (ieq(cmd, "SYST:ERR?") || ieq(cmd, "SYSTEM:ERROR?")) {
-        int16_t e = err_pop();
-        if (e == 0)         usb_cdc_puts("0,\"No error\"\r\n");
-        else if (e == -100) usb_cdc_puts("-100,\"Command error\"\r\n");
-        else if (e == -222) usb_cdc_puts("-222,\"Data out of range\"\r\n");
-        else if (e == -300) usb_cdc_puts("-300,\"Device-specific error\"\r\n");
-        else if (e == -310) usb_cdc_puts("-310,\"System error\"\r\n");
-        else                usb_cdc_puts("-200,\"Execution error\"\r\n");
+        usb_cdc_puts(err_msg(err_pop()));
         return;
     }
     if (ieq(cmd, "SYST:VERS?") || ieq(cmd, "SYSTEM:VERSION?")) {
@@ -447,6 +501,7 @@ static void exec_one(char *cmd) {
         return;
     }
     if (ieq(cmd, "OUTP:PROT:CLE") || ieq(cmd, "OUTPUT:PROTECTION:CLEAR")) {
+        g_remote = true;
         psu_ack_alarms(s_sel_ch);
         return;
     }
@@ -459,7 +514,8 @@ static void exec_one(char *cmd) {
     }
     if (ieq(cmd, "VOLT") || ieq(cmd, "VOLT:LEV") || ieq(cmd, "SOUR:VOLT") || ieq(cmd, "VOLTAGE")) {
         int32_t mv = 0;
-        if (!parse_milli(arg, &mv)) { err_push(-100); return; }
+        int rc = parse_milli(arg, &mv, 'V');
+        if (rc != 0) { err_push((int16_t)rc); return; }
         if (mv < 0 || (uint32_t)mv > g_psu_id.nom_mv) { err_push(-222); return; }
         g_remote = true;
         psu_set_v_raw(s_sel_ch, psu_mv_to_raw((uint32_t)mv, PSU_RAW_MAX_SET));
@@ -472,7 +528,8 @@ static void exec_one(char *cmd) {
     }
     if (ieq(cmd, "CURR") || ieq(cmd, "CURR:LEV") || ieq(cmd, "SOUR:CURR") || ieq(cmd, "CURRENT")) {
         int32_t ma = 0;
-        if (!parse_milli(arg, &ma)) { err_push(-100); return; }
+        int rc = parse_milli(arg, &ma, 'A');
+        if (rc != 0) { err_push((int16_t)rc); return; }
         if (ma < 0 || (uint32_t)ma > g_psu_id.nom_ma) { err_push(-222); return; }
         g_remote = true;
         psu_set_i_raw(s_sel_ch, psu_ma_to_raw((uint32_t)ma, PSU_RAW_MAX_SET));
@@ -486,7 +543,8 @@ static void exec_one(char *cmd) {
     if (ieq(cmd, "VOLT:PROT") || ieq(cmd, "VOLT:PROT:LEV") || ieq(cmd, "SOUR:VOLT:PROT")) {
         int32_t mv = 0;
         uint32_t max_ovp = (g_psu_id.nom_mv * 11U) / 10U;
-        if (!parse_milli(arg, &mv)) { err_push(-100); return; }
+        int rc = parse_milli(arg, &mv, 'V');
+        if (rc != 0) { err_push((int16_t)rc); return; }
         if (mv < 0 || (uint32_t)mv > max_ovp) { err_push(-222); return; }
         g_remote = true;
         psu_set_ovp_raw(s_sel_ch, psu_mv_to_raw((uint32_t)mv, PSU_RAW_MAX_PROT));
@@ -500,7 +558,8 @@ static void exec_one(char *cmd) {
     if (ieq(cmd, "CURR:PROT") || ieq(cmd, "CURR:PROT:LEV") || ieq(cmd, "SOUR:CURR:PROT")) {
         int32_t ma = 0;
         uint32_t max_ocp = (g_psu_id.nom_ma * 11U) / 10U;
-        if (!parse_milli(arg, &ma)) { err_push(-100); return; }
+        int rc = parse_milli(arg, &ma, 'A');
+        if (rc != 0) { err_push((int16_t)rc); return; }
         if (ma < 0 || (uint32_t)ma > max_ocp) { err_push(-222); return; }
         g_remote = true;
         psu_set_ocp_raw(s_sel_ch, psu_ma_to_raw((uint32_t)ma, PSU_RAW_MAX_PROT));
@@ -516,12 +575,14 @@ static void exec_one(char *cmd) {
     }
     if (ieq(cmd, "VOLT:SLEW") || ieq(cmd, "SOUR:VOLT:SLEW")) {
         int32_t mv_s = 0;
-        if (!parse_milli(arg, &mv_s)) { err_push(-100); return; }
+        int rc = parse_milli(arg, &mv_s, 'V');
+        if (rc != 0) { err_push((int16_t)rc); return; }
         if (mv_s < 0 || mv_s > 100000) { err_push(-222); return; }
         if (g_ch[s_sel_ch].riser_fw < 504U) { err_push(-200); return; }
         uint32_t cps = (uint32_t)(((uint64_t)mv_s * 25600ULL + (g_psu_id.nom_mv / 2U)) / g_psu_id.nom_mv);
         if (mv_s > 0 && cps == 0) cps = 1;
         if (cps > 65535U) cps = 65535U;
+        g_remote = true;
         if (!psu_set_v_slew(s_sel_ch, (uint16_t)cps)) { err_push(-200); return; }
         return;
     }
@@ -535,13 +596,15 @@ static void exec_one(char *cmd) {
     }
     if (ieq(cmd, "POW:LIM") || ieq(cmd, "SOUR:POW:LIM")) {
         int32_t mw = 0;
-        if (!parse_milli(arg, &mw)) { err_push(-100); return; }
+        int rc = parse_milli(arg, &mw, 'W');
+        if (rc != 0) { err_push((int16_t)rc); return; }
         if (mw < 0 || (uint32_t)mw > g_psu_id.nom_mw) { err_push(-222); return; }
         if (g_ch[s_sel_ch].riser_fw < 504U) { err_push(-200); return; }
         uint32_t p_full_mw = (uint32_t)(((uint64_t)g_psu_id.nom_mv * g_psu_id.nom_ma) / 1000ULL);
         uint32_t praw = (uint32_t)(((uint64_t)mw * 10000ULL + (p_full_mw / 2U)) / p_full_mw);
         if (mw > 0 && praw == 0) praw = 1;
         if (praw > 4762U) praw = 4762U;
+        g_remote = true;
         if (!psu_set_p_soft(s_sel_ch, (uint16_t)praw)) { err_push(-200); return; }
         return;
     }
@@ -555,10 +618,12 @@ static void exec_one(char *cmd) {
         char *comma = strchr(arg, ',');
         if (comma) *comma++ = '\0';
         int32_t mv = 0, ma = -1;
-        if (!parse_milli(arg, &mv)) { err_push(-100); return; }
+        int rc = parse_milli(arg, &mv, 'V');
+        if (rc != 0) { err_push((int16_t)rc); return; }
         if (mv < 0 || (uint32_t)mv > g_psu_id.nom_mv) { err_push(-222); return; }
         if (comma) {
-            if (!parse_milli(comma, &ma)) { err_push(-100); return; }
+            rc = parse_milli(comma, &ma, 'A');
+            if (rc != 0) { err_push((int16_t)rc); return; }
             if (ma < 0 || (uint32_t)ma > g_psu_id.nom_ma) { err_push(-222); return; }
         }
         g_remote = true;
@@ -707,7 +772,7 @@ static void exec_one(char *cmd) {
         if (slot < 0) { err_push(-100); return; }
         uint32_t g = 0; int32_t o = 0;
         if (!riser_get_cal(s_sel_ch, k_cal_slot_to_riser[slot], &g, &o)) { err_push(-200); return; }
-        bool is_user = (g_nvm.cal_mask[s_sel_ch] & (1U << slot)) != 0;
+        bool is_user = (g_cal_work.cal_mask[s_sel_ch] & (1U << slot)) != 0;
         usb_cdc_put_u32(g); usb_cdc_puts(",");
         put_i32(o);         usb_cdc_puts(is_user ? ",USER\r\n" : ",FACT\r\n");
         return;
@@ -721,12 +786,18 @@ static void exec_one(char *cmd) {
         *c1++ = '\0'; *c2++ = '\0';
         int slot = parse_cal_slot(arg);
         int32_t g_i = 0, o_i = 0;
-        if (slot < 0 || !parse_i32_dec(c1, &g_i) || !parse_i32_dec(c2, &o_i)) { err_push(-100); return; }
+        int rc1 = parse_i32_dec(c1, &g_i);
+        int rc2 = parse_i32_dec(c2, &o_i);
+        if (slot < 0) { err_push(-100); return; }
+        if (rc1 != 0) { err_push((int16_t)rc1); return; }
+        if (rc2 != 0) { err_push((int16_t)rc2); return; }
         if (g_i < 10000 || g_i > 120000 || o_i < -8000 || o_i > 8000) { err_push(-222); return; }
+        g_remote = true;
         if (!riser_set_cal(s_sel_ch, k_cal_slot_to_riser[slot], (uint32_t)g_i, o_i)) { err_push(-200); return; }
-        g_nvm.cal[s_sel_ch][slot].gain   = (uint32_t)g_i;
-        g_nvm.cal[s_sel_ch][slot].offset = o_i;
-        g_nvm.cal_mask[s_sel_ch] |= (uint8_t)(1U << slot);
+        // M4: mutate working RAM cal only; *SAV cannot persist uncommitted trial calibration
+        g_cal_work.cal[s_sel_ch][slot].gain   = (uint32_t)g_i;
+        g_cal_work.cal[s_sel_ch][slot].offset = o_i;
+        g_cal_work.cal_mask[s_sel_ch] |= (uint8_t)(1U << slot);
         return;
     }
     if (ieq(cmd, "CAL:QUAD?")) {
@@ -741,24 +812,32 @@ static void exec_one(char *cmd) {
         if (!c1) { err_push(-100); return; }
         *c1++ = '\0';
         int32_t ks = 0, ka = 0;
-        if (!parse_i32_dec(arg, &ks) || !parse_i32_dec(c1, &ka)) { err_push(-100); return; }
+        int rc1 = parse_i32_dec(arg, &ks);
+        int rc2 = parse_i32_dec(c1, &ka);
+        if (rc1 != 0) { err_push((int16_t)rc1); return; }
+        if (rc2 != 0) { err_push((int16_t)rc2); return; }
         if (ks < -500 || ks > 500 || ka < -500 || ka > 500) { err_push(-222); return; }
+        g_remote = true;
         if (!riser_set_quad(s_sel_ch, (int16_t)ks, (int16_t)ka)) { err_push(-200); return; }
-        g_nvm.cal_k2[s_sel_ch][0] = (int16_t)ks;
-        g_nvm.cal_k2[s_sel_ch][1] = (int16_t)ka;
+        g_cal_work.cal_k2[s_sel_ch][0] = (int16_t)ks;
+        g_cal_work.cal_k2[s_sel_ch][1] = (int16_t)ka;
         return;
     }
     if (ieq(cmd, "CAL:SAVE")) {
         if (!cal_is_unlocked()) { err_push(-200); return; }
+        g_remote = true;
+        nvm_commit_cal();
         if (!nvm_save()) err_push(-200);
         return;
     }
     if (ieq(cmd, "CAL:DEF")) {
         if (!cal_is_unlocked()) { err_push(-200); return; }
-        g_nvm.cal_mask[s_sel_ch] = 0;
-        memset(g_nvm.cal[s_sel_ch], 0, sizeof(g_nvm.cal[s_sel_ch]));
-        g_nvm.cal_k2[s_sel_ch][0] = 0;
-        g_nvm.cal_k2[s_sel_ch][1] = 0;
+        g_remote = true;
+        g_cal_work.cal_mask[s_sel_ch] = 0;
+        memset(g_cal_work.cal[s_sel_ch], 0, sizeof(g_cal_work.cal[s_sel_ch]));
+        g_cal_work.cal_k2[s_sel_ch][0] = 0;
+        g_cal_work.cal_k2[s_sel_ch][1] = 0;
+        nvm_commit_cal();
         if (!riser_reset_factory_cal(s_sel_ch) || !nvm_save()) err_push(-200);
         return;
     }
@@ -771,6 +850,7 @@ static void exec_one(char *cmd) {
         usb_cdc_puts(" track=");     usb_cdc_put_u32(g_tracking ? 1 : 0);
         usb_cdc_puts(" rem=");       usb_cdc_put_u32(g_remote ? 1 : 0);
         usb_cdc_puts(" upd=");       usb_cdc_put_u32(updater_is_present() ? 1 : 0);
+        usb_cdc_puts(" txdrop=");    usb_cdc_put_u32(usb_cdc_tx_drops());
         usb_cdc_puts("\r\nOK\r\n");
         return;
     }
@@ -850,7 +930,9 @@ static void exec_one(char *cmd) {
         if (c1) {
             *c1++ = '\0';
             int32_t tv = 0;
-            if (ieq(arg, "OTP") && parse_i32_dec(c1, &tv)) {
+            if (ieq(arg, "OTP")) {
+                int rc = parse_i32_dec(c1, &tv);
+                if (rc != 0) { err_push((int16_t)rc); return; }
                 // M2: hot-only OTP injection (< OTP_TRIP_THRES = 0x3300 = 13056)
                 if (tv <= 0 || tv >= 13056) { err_push(-222); return; }
                 g_remote = true;
@@ -864,7 +946,8 @@ static void exec_one(char *cmd) {
     if (ieq(cmd, "DIAG:LINK:DROP")) {
         if (!cal_is_unlocked()) { err_push(-200); return; }
         int32_t ms = 0;
-        if (!parse_i32_dec(arg, &ms)) { err_push(-100); return; }
+        int rc = parse_i32_dec(arg, &ms);
+        if (rc != 0) { err_push((int16_t)rc); return; }
         if (ms < 100 || ms > 5000) { err_push(-222); return; }
         g_remote = true;
         riser_test_drop_link(s_sel_ch, (uint32_t)ms);
@@ -879,8 +962,8 @@ static void exec_one(char *cmd) {
             return;
         }
         int32_t bits = 0;
-        if (!parse_milli(arg, &bits)) { err_push(-100); return; }
-        bits /= 1000;
+        int rc = parse_i32_dec(arg, &bits);
+        if (rc != 0) { err_push((int16_t)rc); return; }
         if ((bits != 10 && bits != 12 && bits != 13 && bits != 14) || g_ch[s_sel_ch].riser_fw < 500U) {
             err_push(-222);
             return;

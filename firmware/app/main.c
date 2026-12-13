@@ -205,16 +205,20 @@ int main(void) {
         uint32_t now = millis();
 
         if (now != last_1ms) {
+            uint32_t dt_ms = now - last_1ms;
             last_1ms = now;
-            keypad_poll_1ms();
+            keypad_poll_ms(dt_ms);
         }
 
         riser_link_poll();
         scpi_tick();
         handle_local_ui();
 
-        if (usb_cdc_poll_line(s_cmd_line, sizeof(s_cmd_line)) > 0) {
+        int line_rc = usb_cdc_poll_line(s_cmd_line, sizeof(s_cmd_line));
+        if (line_rc > 0) {
             scpi_process_line(s_cmd_line);
+        } else if (line_rc == -2) {
+            scpi_push_error(-363); // M9: Input buffer overrun (discarded)
         }
 
         if ((uint32_t)(now - last_lcd) >= 100U) {

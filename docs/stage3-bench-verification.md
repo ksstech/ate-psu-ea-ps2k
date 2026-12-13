@@ -175,6 +175,20 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
   - `CAL:DEF` (resets selected channel to factory EEPROM coefficients and saves)
 - **Diagnostics:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?` (includes `wdt=0|1`, `vmin=`, `ipk=`), `DIAG:RISER:PWM <10|12|13|14>`, `DIAG:RISER:FAULT <OFF|OPP|OTP,<raw>>` (PIN-guarded except `OFF`)
 
+### 4.1 Tracking Contract & Remote-Mode Rule (`M3`, `A3`, `A2`)
+- **Tracking Enable (`TRACKING` key or `OUTP:TRAC ON`):**
+  - Always forces **both outputs OFF** (`out_req = false` on CH1 and CH2) — enabling tracking never implicitly energises an output.
+  - Copies CH1 `v_set`, `i_set`, `ovp`, `ocp`, `v_slew_cps`, and `p_soft_raw` to CH2 so both channels start identically configured.
+- **While Tracking Is Active:**
+  - Any setpoint or limit change (`VOLT`, `CURR`, `APPL`, `VOLT:PROT`, `CURR:PROT`, `VOLT:SLEW`, `POW:LIM`, or front-panel encoders) mirrors across CH1 ↔ CH2.
+  - `OUTP ON/OFF` mirrors across both channels (refused on both if either channel has an active fault/alarm).
+  - **Coupled Alarm Shutdown:** An alarm or fault trip (`OVP`, `OCP`, `OPP`, `OT`, riser reset, or comm loss) on either channel immediately clears `out_req` on **both** channels.
+- **Boot / `*RCL` With `tracking == 1`:**
+  - Both outputs start OFF and CH1's tracked parameters apply consistently to both channels.
+- **Remote-Mode Rule (`A2`):**
+  - Every remote state-mutating SCPI command (`OUTP`, `OUTP:ALL`, `OUTP:TRAC`, `OUTP:PROT:CLE`, `VOLT`, `CURR`, `APPL`, `VOLT:PROT`, `CURR:PROT`, `VOLT:SLEW`, `POW:LIM`, `*RCL`, `CAL:COEF`, `CAL:QUAD`, `CAL:DEF`, `DIAG:RISER:FAULT`, `DIAG:RISER:PWM`, `DIAG:LINK:DROP`) sets `g_remote = true` (illuminating `REM` on LCD and locking local rotary encoders until `SYST:LOC` or a local key press when not `RWL`).
+  - Read-only queries (`MEAS:*?`, `CAL:*?`, `DIAG:*?`, `*IDN?`, `SYST:*?`) leave `g_remote` unchanged.
+
 ---
 
 ## 5. Direct Native SCPI Migration (VirtualHere USB Sharing — Zero RPi5 Gateway)

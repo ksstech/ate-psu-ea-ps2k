@@ -13,8 +13,9 @@
 typedef void (*iap_fn_t)(uint32_t cmd[5], uint32_t res[5]);
 #define IAP_ROM ((iap_fn_t)0x1FFF1FF1UL)
 
-nvm_record_t g_nvm __attribute__((aligned(4)));
-uint32_t     g_nvm_slot = NVM_SLOTS; // NVM_SLOTS means no valid slot yet
+nvm_record_t   g_nvm __attribute__((aligned(4)));
+nvm_cal_work_t g_cal_work;
+uint32_t       g_nvm_slot = NVM_SLOTS; // NVM_SLOTS means no valid slot yet
 
 static uint32_t crc32_buf(const uint8_t *p, uint32_t len) {
     uint32_t crc = 0xFFFFFFFFUL;
@@ -70,6 +71,16 @@ void nvm_init(void) {
             g_nvm_slot = s;
         }
     }
+    // Seed working RAM calibration from committed NVM record (M4)
+    memcpy(g_cal_work.cal_mask, g_nvm.cal_mask, sizeof(g_cal_work.cal_mask));
+    memcpy(g_cal_work.cal,      g_nvm.cal,      sizeof(g_cal_work.cal));
+    memcpy(g_cal_work.cal_k2,   g_nvm.cal_k2,   sizeof(g_cal_work.cal_k2));
+}
+
+void nvm_commit_cal(void) {
+    memcpy(g_nvm.cal_mask, g_cal_work.cal_mask, sizeof(g_nvm.cal_mask));
+    memcpy(g_nvm.cal,      g_cal_work.cal,      sizeof(g_nvm.cal));
+    memcpy(g_nvm.cal_k2,   g_cal_work.cal_k2,   sizeof(g_nvm.cal_k2));
 }
 
 static uint32_t iap_locked(uint32_t cmd[5], uint32_t res[5]) {

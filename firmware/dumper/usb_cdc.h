@@ -13,6 +13,7 @@ void usb_cdc_put_hex8(uint8_t v);
 void usb_cdc_put_hex16(uint16_t v);
 void usb_cdc_put_hex32(uint32_t v);
 void usb_cdc_put_u32(uint32_t v);
-int  usb_cdc_poll_line(char *out, uint32_t max_len);
+int      usb_cdc_poll_line(char *out, uint32_t max_len); // >0: line len, -1: none, -2: overflow
+uint32_t usb_cdc_tx_drops(void);
 
 #endif

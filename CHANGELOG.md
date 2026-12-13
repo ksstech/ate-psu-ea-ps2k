@@ -2,6 +2,26 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.20 - 2026-12-13 (Audit Increment 2: Front 0.5.2-rc2 — H3/A1 non-blocking USB TX, M3/A3 tracking, A2 remote, M4 shadow cal, M5/M9/L4 parsers, M10 OPC, L3 FLASHCFG, A4 debounce)
+
+- **Non-Blocking USB CDC TX & Line Overrun Guard (`firmware/app/usb_cdc_app.c`, `firmware/dumper/usb_cdc.h`, `firmware/app/main.c`):**
+  - **H3 / A1:** Replaced `500 ms` busy-wait `usb_send_chunk()` with an interrupt-driven `1024 B` TX ring buffer (`usb_tx_kick_locked()` drained from `bulk_in_hdlr()`; drops & counts `txdrop=` on full, never calls `WriteEP` while `s_tx_busy`, verifies `cdc_param.mem_size >= 64`). Main loop never stalls on USB read freezes.
+  - **M9:** Added line-buffer overflow latch in `usb_cdc_poll_line()` returning `-2`; discards over-long (`>= 200 B`) lines cleanly without executing truncated fragments and queues `-363,"Input buffer overrun"`.
+- **Tracking Contract, Remote Rule & Shadow Calibration (`firmware/app/{nvm_store.{h,c},riser_link.{h,c},scpi.c}`, `docs/stage3-bench-verification.md`):**
+  - **M3 / A3:** Documented Tracking Contract (§4.1) before coding. `OUTP:TRAC ON` / `TRACKING` key always forces both outputs OFF and mirrors CH1 `v_set`, `i_set`, `ovp`, `ocp`, `v_slew_cps`, and `p_soft_raw` to CH2; any alarm or fault trip on either channel immediately clears `out_req` on both channels.
+  - **A2:** Applied consistent `g_remote = true` across all remote state-mutating SCPI commands (`*RCL`, `OUTP:PROT:CLE`, `VOLT:SLEW`, `POW:LIM`, `CAL:COEF`, `CAL:QUAD`, `CAL:DEF`), leaving read-only queries untouched.
+  - **M4:** Separated working RAM calibration (`g_cal_work`) from committed NVM calibration (`g_nvm`); `*SAV` / `SYST:NVM:SAVE` / long-press `PRESET` persist only committed calibration, while `CAL:SAVE` / `CAL:DEF` promote working cal.
+- **Parsers, Error Queue, Real `*OPC?`/`*WAI`, `FLASHCFG` & Debounce (`firmware/app/{scpi.c,keypad.{h,c},riser_link.c}`, `firmware/dumper/sysinit.c`):**
+  - **M5 / L4:** Rewrote `parse_i32_dec()` and `parse_milli()` in `int64_t` with overflow rejection (`-222`), command-matched unit suffix validation (`V`/`A`/`W`), half-up 4th-decimal rounding, full 8-entry error queue with `-350,"Queue overflow"`, and table-driven `SYST:ERR?`.
+  - **M10 / R3:** Added timeout-bounded `riser_wait_opc(400 ms)` (pumps `wdt_feed()`, `keypad_poll_ms()`, `riser_link_poll()`) backing `*OPC?`, `*OPC`, and `*WAI`; blocked `RCTRL_OUT_ON` in `0x16` while `ovp_dirty || ocp_dirty`.
+  - **L3 / A4:** Swapped `firmware/dumper/sysinit.c:22-23` so `Chip_SYSCTL_SetFLASHAccess(FLASHTIM_100MHZ_CPU)` executes before `Chip_SetupXtalClocking()` (`48 -> 96 MHz`); replaced fixed 1-tick key debounce with elapsed-ms `keypad_poll_ms(dt_ms)`.
+- **Build & Live Bench Verification (`Front 0.5.2-rc2`, `32,040 / 36,864` B, `4,824` B free, `CRC32=0xEC07D894`, zero compiler warnings):**
+  - Passed 7/7 checks in `tools/test_inc2_ate.py` with Keysight `34465A` on OUT2: `12.6 s` USB read-stall (`OUT2 = 5.00157 V`, `DMM_min = 4.99847 V`, zero WWDT reset), tracking safe-OFF/mirroring/coupled CH1→CH2 OTP shutdown, `A2` remote rule, `-222` overflow & unit validation, `-363` >199 B line overrun, 8-entry `-350` queue, `109.0 ms` real `*OPC?`, and `M4` uncommitted cal isolation across `*SAV` + `SYST:REBOOT`.
+- **Files Added / Updated:**
+  - `firmware/app/usb_cdc_app.c`, `firmware/dumper/usb_cdc.h`, `firmware/dumper/sysinit.c`
+  - `firmware/app/nvm_store.{h,c}`, `firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`, `firmware/app/keypad.{h,c}`, `firmware/app/main.c`
+  - `docs/stage3-bench-verification.md`, `tools/test_inc2_ate.py`, `CHANGELOG.md`
+
 ## 0.0.19 - 2026-12-13 (Audit Increment 1: OpenRiser v5.06 + Front 0.5.2-rc1 — H1/H2/M1/M2/M11/L1/L2/L12/L14/A5)
 
 - **`OpenRiser v5.06` (`firmware/riser/main.c`, `6,656 / 32,768` B, `26,112` B free, `CRP@0x2FC=0xFFFFFFFF`, `CRC32=0x7EBE836E`):**

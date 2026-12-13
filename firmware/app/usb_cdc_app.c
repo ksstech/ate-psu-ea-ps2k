@@ -23,12 +23,19 @@ static uint8_t      *s_ep_rx_buf;
 
 #define RX_RING_SZ   512
 #define RX_RING_MASK (RX_RING_SZ - 1)
+#define TX_RING_SZ   1024
+#define TX_RING_MASK (TX_RING_SZ - 1)
 static uint8_t           s_rx_ring[RX_RING_SZ];
-static volatile uint16_t s_rx_head   = 0;
-static volatile uint16_t s_rx_tail   = 0;
-static volatile bool     s_rx_queued = false;
-static volatile bool     s_tx_busy   = false;
-static volatile bool     s_connected = false;
+static volatile uint16_t s_rx_head     = 0;
+static volatile uint16_t s_rx_tail     = 0;
+static volatile bool     s_rx_queued   = false;
+static uint8_t           s_tx_ring[TX_RING_SZ];
+static uint8_t           s_tx_pkt[64];
+static volatile uint16_t s_tx_head     = 0;
+static volatile uint16_t s_tx_tail     = 0;
+static volatile bool     s_tx_busy     = false;
+static volatile uint32_t s_tx_drop_cnt = 0;
+static volatile bool     s_connected   = false;
 
 void USB_IRQHandler(void) {
     USBD_API->hw->ISR(s_hUsb);
@@ -50,9 +57,26 @@ static uint16_t rx_ring_free(void) {
     return (uint16_t)(RX_RING_SZ - 1 - ((s_rx_head - s_rx_tail) & RX_RING_MASK));
 }
 
+static void usb_tx_kick_locked(void) {
+    if (s_tx_busy || !s_connected) return;
+    uint16_t avail = (uint16_t)((s_tx_head - s_tx_tail) & TX_RING_MASK);
+    if (avail == 0U) return;
+    // Cap at 63 B to avoid 64-byte full-packet ZLP ambiguity
+    uint32_t chunk = (avail > 63U) ? 63U : (uint32_t)avail;
+    for (uint32_t i = 0; i < chunk; i++) {
+        s_tx_pkt[i] = s_tx_ring[s_tx_tail];
+        s_tx_tail = (uint16_t)((s_tx_tail + 1U) & TX_RING_MASK);
+    }
+    s_tx_busy = true;
+    USBD_API->hw->WriteEP(s_hUsb, USB_CDC_IN_EP, s_tx_pkt, chunk);
+}
+
 static ErrorCode_t bulk_in_hdlr(USBD_HANDLE_T hUsb, void *data, uint32_t event) {
     (void)hUsb; (void)data;
-    if (event == USB_EVT_IN) s_tx_busy = false;
+    if (event == USB_EVT_IN) {
+        s_tx_busy = false;
+        usb_tx_kick_locked();
+    }
     return LPC_OK;
 }
 
@@ -81,13 +105,15 @@ static ErrorCode_t bulk_out_hdlr(USBD_HANDLE_T hUsb, void *data, uint32_t event)
 static ErrorCode_t on_set_line_code(USBD_HANDLE_T hCDC, CDC_LINE_CODING *lc) {
     (void)hCDC; (void)lc;
     s_connected = true;
-    s_tx_busy = false;
+    s_tx_busy   = false;
+    s_tx_head   = s_tx_tail;
     return LPC_OK;
 }
 
 static ErrorCode_t on_set_ctrl_line(USBD_HANDLE_T hCDC, uint16_t state) {
     (void)hCDC;
     s_connected = (state & 1) != 0;
+    s_tx_head   = s_tx_tail;
     if (s_connected) s_tx_busy = false;
     return LPC_OK;
 }
@@ -128,6 +154,7 @@ void usb_cdc_init(void) {
     cdc_param.SetCtrlLineState = on_set_ctrl_line;
 
     if (USBD_API->cdc->init(s_hUsb, &cdc_param, &s_hCdc) != LPC_OK) return;
+    if (cdc_param.mem_size < 64U) return; // A1: verify remaining USB stack memory for 64 B RX buffer
 
     s_ep_rx_buf = (uint8_t *)cdc_param.mem_base;
     USBD_API->core->RegisterEpHandler(s_hUsb, ((USB_CDC_IN_EP & 0x0F) << 1) + 1, bulk_in_hdlr, 0);
@@ -145,6 +172,8 @@ void usb_cdc_disconnect(void) {
 
 bool usb_cdc_connected(void) { return s_connected; }
 
+uint32_t usb_cdc_tx_drops(void) { return s_tx_drop_cnt; }
+
 int usb_cdc_getc(void) {
     if (s_rx_head == s_rx_tail) return -1;
     uint8_t c = s_rx_ring[s_rx_tail];
@@ -152,30 +181,24 @@ int usb_cdc_getc(void) {
     return c;
 }
 
-static bool usb_send_chunk(const uint8_t *buf, uint32_t len) {
-    uint32_t t0 = millis();
-    while (s_tx_busy) {
-        if ((uint32_t)(millis() - t0) > 500) {
-            s_tx_busy = false;
-            return false;
-        }
-    }
-    s_tx_busy = true;
-    NVIC_DisableIRQ(USB_IRQn);
-    USBD_API->hw->WriteEP(s_hUsb, USB_CDC_IN_EP, (uint8_t *)buf, len);
-    NVIC_EnableIRQ(USB_IRQn);
-    return true;
-}
-
+// Non-blocking TX enqueue (H3 + A1): ISR drains ring, drops & counts on full, never blocks main loop
 bool usb_cdc_write(const uint8_t *buf, uint32_t len) {
-    if (!s_connected) return false;
-    while (len > 0) {
-        uint32_t chunk = (len > 64) ? 64 : (len == 64 ? 63 : len);
-        if (!usb_send_chunk(buf, chunk)) return false;
-        buf += chunk;
-        len -= chunk;
+    if (!s_connected || len == 0U) return false;
+    bool ok = true;
+    NVIC_DisableIRQ(USB_IRQn);
+    for (uint32_t i = 0; i < len; i++) {
+        uint16_t next = (uint16_t)((s_tx_head + 1U) & TX_RING_MASK);
+        if (next == s_tx_tail) {
+            s_tx_drop_cnt++;
+            ok = false;
+            break;
+        }
+        s_tx_ring[s_tx_head] = buf[i];
+        s_tx_head = next;
     }
-    return true;
+    usb_tx_kick_locked();
+    NVIC_EnableIRQ(USB_IRQn);
+    return ok;
 }
 
 void usb_cdc_puts(const char *s) {
@@ -213,19 +236,30 @@ void usb_cdc_put_u32(uint32_t v) {
     usb_cdc_write((const uint8_t *)tmp, (uint32_t)i);
 }
 
+// Returns >0 on complete line, -1 if incomplete, -2 on overflow (discarded, never truncated)
 int usb_cdc_poll_line(char *out, uint32_t max_len) {
     static uint32_t pos = 0;
+    static bool     ovf = false;
     int c;
     while ((c = usb_cdc_getc()) >= 0) {
         if (c == '\r' || c == '\n') {
+            if (ovf) {
+                ovf = false;
+                pos = 0;
+                return -2;
+            }
             if (pos > 0) {
                 out[pos] = '\0';
                 int len = (int)pos;
                 pos = 0;
                 return len;
             }
-        } else if (pos + 1 < max_len) {
-            out[pos++] = (char)c;
+        } else if (!ovf) {
+            if (pos + 1 < max_len) {
+                out[pos++] = (char)c;
+            } else {
+                ovf = true;
+            }
         }
     }
     return -1;

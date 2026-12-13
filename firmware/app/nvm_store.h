@@ -32,10 +32,18 @@ typedef struct {
 
 _Static_assert(sizeof(nvm_record_t) == 256, "nvm_record_t must be 256 B (1 IAP page)");
 
-extern nvm_record_t g_nvm;
-extern uint32_t     g_nvm_slot;
+typedef struct {
+    uint8_t        cal_mask[2];
+    nvm_cal_pair_t cal[2][4];
+    int16_t        cal_k2[2][2];
+} nvm_cal_work_t;
+
+extern nvm_record_t   g_nvm;      // Committed NVM record (only CAL:SAVE / CAL:DEF updates cal fields)
+extern nvm_cal_work_t g_cal_work; // Working RAM calibration (mutated by CAL:COEF / CAL:QUAD)
+extern uint32_t       g_nvm_slot;
 
 void nvm_init(void);
+void nvm_commit_cal(void);
 bool nvm_save(void);
 void nvm_load_defaults(nvm_record_t *rec);
 

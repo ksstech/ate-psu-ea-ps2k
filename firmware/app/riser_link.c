@@ -3,6 +3,7 @@
 #include "riser_isp_boot.h"
 #endif
 #include "nvm_store.h"
+#include "keypad.h"
 #include "scpi.h"
 #include "app_board.h"
 #include <string.h>
@@ -281,18 +282,18 @@ bool riser_reset_factory_cal(uint8_t ch) {
 static bool riser_apply_nvm_cal_checked(uint8_t ch) {
     if (ch > 1 || g_ch[ch].riser_fw < 500U) return true;
     bool ok = true;
-    uint8_t mask = g_nvm.cal_mask[ch];
+    uint8_t mask = g_cal_work.cal_mask[ch];
     for (uint8_t slot = 0; slot < 4U; slot++) {
         if (mask & (1U << slot)) {
-            uint32_t g = g_nvm.cal[ch][slot].gain;
-            int32_t  o = g_nvm.cal[ch][slot].offset;
+            uint32_t g = g_cal_work.cal[ch][slot].gain;
+            int32_t  o = g_cal_work.cal[ch][slot].offset;
             if (g >= 10000U && g <= 120000U && o >= -8000 && o <= 8000) {
                 if (!riser_set_cal(ch, k_nvm_to_riser_cal[slot], g, o)) ok = false;
             }
         }
     }
     if (g_ch[ch].riser_fw >= 503U) {
-        if (!riser_set_quad(ch, g_nvm.cal_k2[ch][0], g_nvm.cal_k2[ch][1])) ok = false;
+        if (!riser_set_quad(ch, g_cal_work.cal_k2[ch][0], g_cal_work.cal_k2[ch][1])) ok = false;
     }
     return ok;
 }
@@ -413,9 +414,11 @@ static void poll_one_channel(uint8_t ch) {
         if (riser_set_u16_obj(ch, 0x04, c->ocp_raw)) c->ocp_dirty = false;
     }
 
+    // M10: do not send RCTRL_OUT_ON while OVP or OCP push is still pending
+    bool allow_on = c->out_req && !c->ovp_dirty && !c->ocp_dirty;
     // Bit 7 identifies OpenFront >= 0.5.2 for H1/M1 sync interlock (R1)
     uint8_t ctrl = RCTRL_OPEN_FRONT |
-                   (c->out_req ? RCTRL_OUT_ON : 0x00U) |
+                   (allow_on   ? RCTRL_OUT_ON : 0x00U) |
                    (c->ack_req ? RCTRL_ACK    : 0x00U);
     uint8_t tx[7] = {
         0x16, ctrl,
@@ -453,6 +456,7 @@ static void poll_one_channel(uint8_t ch) {
         if ((c->extra & REXTRA_SYNC_REQ) && c->riser_fw >= 506U) {
             if (c->synced_once) {
                 c->out_req     = false;
+                if (g_tracking) g_ch[ch ^ 1U].out_req = false;
                 c->reset_fault = true;
                 scpi_push_error(-310);
             }
@@ -464,19 +468,24 @@ static void poll_one_channel(uint8_t ch) {
         // M1: mirror latched comm-loss fault from riser (skip re-latch on the poll that sends ACK)
         if (c->extra & REXTRA_COMM_LOST) {
             c->out_req = false;
+            if (g_tracking) g_ch[ch ^ 1U].out_req = false;
             if (!c->ack_req) c->comm_fault = true;
         } else if (c->ack_req) {
             c->comm_fault = false;
         }
 
         if (c->ack_req) c->ack_req = false;
-        // Sync out_req off if riser tripped an alarm
-        if (c->status & RSTAT_ALARM_MASK) c->out_req = false;
+        // Sync out_req off if riser tripped an alarm (M3: couple partner OFF in tracking mode)
+        if (c->status & RSTAT_ALARM_MASK) {
+            c->out_req = false;
+            if (g_tracking) g_ch[ch ^ 1U].out_req = false;
+        }
     } else {
         c->rx_err_cnt++;
         if ((uint32_t)(millis() - c->last_rx_ms) > 500U) {
             if (c->comm_ok && c->out_req) {
                 c->out_req    = false;
+                if (g_tracking) g_ch[ch ^ 1U].out_req = false;
                 c->comm_fault = true;
             }
             c->comm_ok = false;
@@ -490,6 +499,29 @@ void riser_link_poll(void) {
     s_last_poll_ms = now;
     poll_one_channel(s_poll_ch);
     s_poll_ch ^= 1U;
+}
+
+// M10 + R3: wait until both channels flush dirty flags & complete a fresh 0x17, pumping WDT/keypad/poll
+bool riser_wait_opc(uint32_t timeout_ms) {
+    uint32_t start_ok[2] = { g_ch[0].rx_ok_cnt, g_ch[1].rx_ok_cnt };
+    uint32_t t0 = millis();
+    uint32_t last_k = t0;
+    while ((uint32_t)(millis() - t0) < timeout_ms) {
+        wdt_feed();
+        uint32_t now = millis();
+        if (now != last_k) {
+            uint32_t dt = now - last_k;
+            last_k = now;
+            keypad_poll_ms(dt);
+        }
+        riser_link_poll();
+        bool done0 = (!g_ch[0].ovp_dirty && !g_ch[0].ocp_dirty && !g_ch[0].ack_req &&
+                      g_ch[0].rx_ok_cnt > start_ok[0]);
+        bool done1 = (!g_ch[1].ovp_dirty && !g_ch[1].ocp_dirty && !g_ch[1].ack_req &&
+                      g_ch[1].rx_ok_cnt > start_ok[1]);
+        if (done0 && done1) return true;
+    }
+    return false;
 }
 
 void riser_link_shutdown_all(void) {
@@ -546,6 +578,10 @@ void psu_set_ovp_raw(uint8_t ch, uint16_t raw) {
     if (raw > PSU_RAW_MAX_PROT) raw = PSU_RAW_MAX_PROT;
     g_ch[ch].ovp_raw   = raw;
     g_ch[ch].ovp_dirty = true;
+    if (g_tracking) {
+        g_ch[ch ^ 1U].ovp_raw   = raw;
+        g_ch[ch ^ 1U].ovp_dirty = true;
+    }
 }
 
 void psu_set_ocp_raw(uint8_t ch, uint16_t raw) {
@@ -553,12 +589,20 @@ void psu_set_ocp_raw(uint8_t ch, uint16_t raw) {
     if (raw > PSU_RAW_MAX_PROT) raw = PSU_RAW_MAX_PROT;
     g_ch[ch].ocp_raw   = raw;
     g_ch[ch].ocp_dirty = true;
+    if (g_tracking) {
+        g_ch[ch ^ 1U].ocp_raw   = raw;
+        g_ch[ch ^ 1U].ocp_dirty = true;
+    }
 }
 
 bool psu_set_v_slew(uint8_t ch, uint16_t cps) {
     if (ch > 1 || g_ch[ch].riser_fw < 504U) return false;
     if (!riser_set_u16_obj(ch, 0x1F, cps)) return false;
     g_ch[ch].v_slew_cps = cps;
+    if (g_tracking && g_ch[ch ^ 1U].riser_fw >= 504U) {
+        if (!riser_set_u16_obj(ch ^ 1U, 0x1F, cps)) return false;
+        g_ch[ch ^ 1U].v_slew_cps = cps;
+    }
     return true;
 }
 
@@ -566,6 +610,10 @@ bool psu_set_p_soft(uint8_t ch, uint16_t p_raw) {
     if (ch > 1 || g_ch[ch].riser_fw < 504U || p_raw > 4762U) return false;
     if (!riser_set_u16_obj(ch, 0x20, p_raw)) return false;
     g_ch[ch].p_soft_raw = p_raw;
+    if (g_tracking && g_ch[ch ^ 1U].riser_fw >= 504U) {
+        if (!riser_set_u16_obj(ch ^ 1U, 0x20, p_raw)) return false;
+        g_ch[ch ^ 1U].p_soft_raw = p_raw;
+    }
     return true;
 }
 
@@ -614,13 +662,14 @@ static bool ch_has_fault(uint8_t ch) {
 
 void psu_set_output(uint8_t ch, bool on) {
     if (ch > 1) return;
+    if (g_tracking) {
+        if (on && (ch_has_fault(0) || ch_has_fault(1))) return;
+        g_ch[0].out_req = on;
+        g_ch[1].out_req = on;
+        return;
+    }
     if (on && ch_has_fault(ch)) return;
     g_ch[ch].out_req = on;
-    if (g_tracking) {
-        if (!on || !ch_has_fault(ch ^ 1U)) {
-            g_ch[ch ^ 1U].out_req = on;
-        }
-    }
 }
 
 void psu_ack_alarms(uint8_t ch) {
@@ -633,12 +682,24 @@ void psu_ack_alarms(uint8_t ch) {
     g_ch[ch].comm_fault  = false;
 }
 
+// Tracking contract (M3 + A3): always forces both outputs OFF on enable and mirrors CH1 limits/setpoints
 void psu_set_tracking(bool on) {
     g_tracking = on;
     led_tracking(on);
     if (on) {
-        g_ch[1].v_set_raw = g_ch[0].v_set_raw;
-        g_ch[1].i_set_raw = g_ch[0].i_set_raw;
-        g_ch[1].out_req   = g_ch[0].out_req;
+        g_ch[0].out_req    = false;
+        g_ch[1].out_req    = false;
+        g_ch[1].v_set_raw  = g_ch[0].v_set_raw;
+        g_ch[1].i_set_raw  = g_ch[0].i_set_raw;
+        g_ch[1].ovp_raw    = g_ch[0].ovp_raw;
+        g_ch[1].ovp_dirty  = true;
+        g_ch[1].ocp_raw    = g_ch[0].ocp_raw;
+        g_ch[1].ocp_dirty  = true;
+        g_ch[1].v_slew_cps = g_ch[0].v_slew_cps;
+        g_ch[1].p_soft_raw = g_ch[0].p_soft_raw;
+        if (g_ch[1].riser_fw >= 504U) {
+            (void)riser_set_u16_obj(1, 0x1F, g_ch[1].v_slew_cps);
+            (void)riser_set_u16_obj(1, 0x20, g_ch[1].p_soft_raw);
+        }
     }
 }

@@ -21,7 +21,7 @@ typedef enum {
 #define KEY_TRACKING   (1U << 8)
 
 void     keypad_init(void);
-void     keypad_poll_1ms(void);
+void     keypad_poll_ms(uint32_t dt_ms);
 uint16_t keypad_take_pressed(void);
 uint16_t keypad_held_mask(void);
 int32_t  keypad_take_enc_delta(enc_id_t enc);
