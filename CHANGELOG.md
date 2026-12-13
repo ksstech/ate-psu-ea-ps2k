@@ -2,6 +2,21 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.19 - 2026-12-13 (Audit Increment 1: OpenRiser v5.06 + Front 0.5.2-rc1 — H1/H2/M1/M2/M11/L1/L2/L12/L14/A5)
+
+- **`OpenRiser v5.06` (`firmware/riser/main.c`, `6,656 / 32,768` B, `26,112` B free, `CRP@0x2FC=0xFFFFFFFF`, `CRC32=0x7EBE836E`):**
+  - **H1 / M1 / R1 / R2 (Boot-Sync & Comm-Loss Interlock):** Added `0x16` `RCTRL_OPEN_FRONT` (`0x80`) capability bit and `0x17` byte 6 status flags (`REXTRA_SYNC_REQ`, `REXTRA_WDT_BOOT`, `REXTRA_COMM_LOST`, `REXTRA_FAULT_INJ`, `REXTRA_NTC_FAULT`; verified unused by stock `V3.02` at `0x8348..0x8386`). Refuses `out_req` after any reset until OpenFront completes full re-sync (`OBJ 0x22 = 1` acks sync while keeping `wdt=1` readable; `OBJ 0x22 = 0` clears both). Latches comm loss only after `s_comm_seen == true` (`R2`); falls back cleanly on legacy stock front (`ctrl bit 7 == 0`, `R1`) without silent deadlock.
+  - **H2 / R4 (Safe PWM Reconfiguration):** Separated `s_pwm_req` (ISR) from `s_pwm_bits` (main loop), rejected `OBJ 0x1A` with echo `0xFFFF` whenever `RSTAT_OUT_ON`, and preloaded calibrated MRs before `Chip_TIMER_Enable()`.
+  - **M2 / L1 / L2 / L12 / L14 / A5 Hardening:** Restricted `OBJ 0x21` OTP injection to hot values (`1..13055`), forced max cooling PWM (`45056`) during OTP injection or NTC fault, added `10 s` fault-injection auto-expiry and guarded WDT test trigger (`flag=4`), added `AD7` NTC open/short plausibility window (`512..64000`), replaced CTI-only RX resync with `2 ms` SysTick inter-byte timeout, clamped `pmax <= 4762`, restricted RAM cal writes to indices `0, 1, 4, 5`, and published all five `s_adc_os16[]` channels coherently under `__disable_irq()`.
+- **`Front 0.5.2-rc1` (`firmware/app/{riser_link.{h,c},scpi.{h,c},main.c}`, `30,688 / 36,864` B, `6,176` B free, `CRC32=0xF7B99508`):**
+  - **H1 / M1 / M11:** Added unified `riser_sync_channel()` with echo validation in `riser_set_*`, boot-id retry when `riser_fw == 0`, automatic mid-run reset detection (`out_req = false`, `-310,"System error"`, `"rIS rSt "` LCD banner, full OVP/OCP/USER cal/QUAD/slew/p_soft re-sync), and latched `"COmm Err"` handling cleared on `OUTP:PROT:CLE` / front `ON/OFF`.
+  - **H2 / M2:** Gated `DIAG:RISER:PWM` behind `CAL:SEC` + both outputs OFF; added `5 min` `CAL:SEC` inactivity auto-relock, hot-only OTP guard (`-222`), `"InJ tESt"` LCD banner, `ext=0x..` in `DIAG:RISER?`, and guarded bench test hooks (`DIAG:RISER:FAULT WDT`, `DIAG:LINK:DROP <ms>`).
+- **Live Bench Verification (`tools/test_inc1_safety.py` — 100% PASS):**
+  - Verified `SYST:FW:VER? -> 0.5.2-rc1,5.06,5.06,0.2.0`, forced `250 ms` WWDT reset while CH1 ON (`OUTP=0`, `-310`, `wdt=1`, `"rIS rSt "`, physical `OVP=4.0 V` trip survival, full `USER`/`QUAD`/`SLEW`/`POW:LIM` re-sync), `DIAG:RISER:PWM` lock/ON rejection & OFF switch, `2.0 s` UART drop latch (`"COmm Err"`, `ext=0x04`) & `OUTP:PROT:CLE` recovery, cold OTP rejection (`-222`) + hot OTP max fan (`45056`) + `"InJ tESt"` + `10 s` auto-expiry, and Shelly `4.0 s` cold AC power-cycle (`ext=0x00`, immediate `OUTP ON`).
+- **Files Added / Updated:**
+  - `firmware/riser/main.c`, `firmware/app/riser_link.{h,c}`, `firmware/app/scpi.{h,c}`, `firmware/app/main.c`
+  - `tools/test_inc1_safety.py`, `CHANGELOG.md`
+
 ## 0.0.18 - 2026-12-13 (Production release: Front 0.5.1 + OpenRiser v5.05, Option A zero suppression, NVM boot restore, SYST:FW:VER?, 180 Hz peak latch & Flash-boot CH1 cal)
 
 - **`OpenRiser v5.05` (`firmware/riser/main.c`, `5,888 / 32,768` B, `26,880` B free, `CRP@0x2FC=0xFFFFFFFF`, `CRC32=0x21D5CC1B`):**

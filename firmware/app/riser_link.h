@@ -16,6 +16,18 @@
 #define RSTAT_OT          (1U << 7)
 #define RSTAT_ALARM_MASK  (RSTAT_OVP | RSTAT_OCP | RSTAT_OPP | RSTAT_OT)
 
+// 0x16 control byte bits (bit 7 identifies OpenFront >= 0.5.2)
+#define RCTRL_OUT_ON      (1U << 0)
+#define RCTRL_ACK         (1U << 1)
+#define RCTRL_OPEN_FRONT  (1U << 7)
+
+// Riser 0x17 byte 6 extra status flags (OpenRiser >= v5.06)
+#define REXTRA_SYNC_REQ   (1U << 0) // Fresh boot/reset awaiting front re-sync ack
+#define REXTRA_WDT_BOOT   (1U << 1) // Previous reset was caused by WWDT
+#define REXTRA_COMM_LOST  (1U << 2) // Latched comms timeout on riser
+#define REXTRA_FAULT_INJ  (1U << 3) // Guarded fault injection active
+#define REXTRA_NTC_FAULT  (1U << 4) // NTC open/short plausibility fault
+
 typedef struct {
     char     model[17];
     char     serial[17];
@@ -59,6 +71,11 @@ typedef struct {
     bool     ocp_dirty;
 
     uint8_t  status;
+    uint8_t  extra;        // Riser 0x17 byte 6 flags (OpenRiser >= v5.06)
+    bool     synced_once;  // True once initial boot sync completed
+    bool     reset_fault;  // Latched on unexpected mid-run riser reset (H1)
+    bool     comm_fault;   // Latched on comm loss while active (M1)
+    uint32_t drop_until_ms;// Guarded test hook: pause UART polls until millis() reaches this
     uint16_t v_act_raw;
     uint16_t i_act_raw;
     uint32_t rx_ok_cnt;
@@ -105,6 +122,8 @@ bool     riser_get_peaks(uint8_t ch, uint16_t *v_min_raw, uint16_t *i_peak_raw);
 bool     riser_clear_peaks(uint8_t ch);
 bool     riser_reset_factory_cal(uint8_t ch);
 void     riser_apply_nvm_cal(uint8_t ch);
+bool     riser_sync_channel(uint8_t ch);
+void     riser_test_drop_link(uint8_t ch, uint32_t duration_ms);
 bool     riser_get_telemetry(uint8_t ch, riser_telem_t *out);
 
 #endif

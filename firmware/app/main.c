@@ -48,8 +48,20 @@ static void refresh_display(uint8_t ch) {
     if (c->status & RSTAT_OT)  flags |= DISP_FLAG_OT;
     if (g_remote)              flags |= DISP_FLAG_REMOTE;
     if (g_rwl)                 flags |= DISP_FLAG_LOCK;
+    if (c->reset_fault) {
+        display_show_text(ch, "rIS rSt ", flags);
+        return;
+    }
+    if (c->comm_fault || (c->extra & REXTRA_COMM_LOST)) {
+        display_show_text(ch, "COmm Err", flags);
+        return;
+    }
     if (c->status & RSTAT_OPP) {
         display_show_text(ch, "OPP trIP", flags);
+        return;
+    }
+    if (c->extra & REXTRA_FAULT_INJ) {
+        display_show_text(ch, "InJ tESt", flags);
         return;
     }
     bool show_preset = s_preset_latched[ch] || s_preset_temp[ch];
@@ -116,8 +128,11 @@ static void handle_local_ui(void) {
             s_hold_fired[ch] = false;
         }
         if (pressed & k_onoff) {
-            if (g_ch[ch].status & RSTAT_ALARM_MASK) psu_ack_alarms(ch);
-            else psu_set_output(ch, !g_ch[ch].out_req);
+            bool has_flt = ((g_ch[ch].status & RSTAT_ALARM_MASK) != 0U) ||
+                           g_ch[ch].reset_fault || g_ch[ch].comm_fault ||
+                           ((g_ch[ch].extra & REXTRA_COMM_LOST) != 0U);
+            if (has_flt) psu_ack_alarms(ch);
+            else         psu_set_output(ch, !g_ch[ch].out_req);
         }
         if (pressed & k_vpush) s_v_fine[ch] = !s_v_fine[ch];
         if (pressed & k_ipush) s_i_fine[ch] = !s_i_fine[ch];
@@ -195,6 +210,7 @@ int main(void) {
         }
 
         riser_link_poll();
+        scpi_tick();
         handle_local_ui();
 
         if (usb_cdc_poll_line(s_cmd_line, sizeof(s_cmd_line)) > 0) {

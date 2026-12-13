@@ -3,6 +3,7 @@
 #include "riser_isp_boot.h"
 #endif
 #include "nvm_store.h"
+#include "scpi.h"
 #include "app_board.h"
 #include <string.h>
 
@@ -134,7 +135,15 @@ bool riser_set_u16_obj(uint8_t ch, uint8_t obj, uint16_t val) {
             if (expect && n >= expect) break;
         }
     }
-    return (expect >= 3U && n >= expect && sum8(rx, expect - 1U) == rx[expect - 1U]);
+    if (expect < 4U || n < expect || rx[1] != obj || sum8(rx, expect - 1U) != rx[expect - 1U]) {
+        return false;
+    }
+    // Verify echoed u16 (OpenRiser v5.06+ returns 0xFFFF on reject) or status byte == 0
+    if (expect == 5U) {
+        uint16_t echoed = (uint16_t)((rx[2] << 8) | rx[3]);
+        return (echoed == val);
+    }
+    return (rx[2] == 0U);
 }
 
 bool riser_get_cal(uint8_t ch, uint8_t idx, uint32_t *gain, int32_t *offset) {
@@ -171,7 +180,8 @@ bool riser_set_cal(uint8_t ch, uint8_t idx, uint32_t gain, int32_t offset) {
             if (expect && n >= expect) break;
         }
     }
-    return (expect >= 3U && n >= expect && sum8(rx, expect - 1U) == rx[expect - 1U]);
+    return (expect >= 4U && n >= expect && rx[1] == (uint8_t)(0x0CU + idx) &&
+            rx[2] == 0U && sum8(rx, expect - 1U) == rx[expect - 1U]);
 }
 
 bool riser_get_telemetry(uint8_t ch, riser_telem_t *out) {
@@ -248,7 +258,8 @@ static bool riser_set_2u16_obj(uint8_t ch, uint8_t obj, uint16_t a, uint16_t b) 
             if (expect && n >= expect) break;
         }
     }
-    return (expect >= 3U && n >= expect && sum8(rx, expect - 1U) == rx[expect - 1U]);
+    return (expect >= 4U && n >= expect && rx[1] == obj &&
+            rx[2] == 0U && sum8(rx, expect - 1U) == rx[expect - 1U]);
 }
 
 bool riser_set_quad(uint8_t ch, int16_t k2_vset, int16_t k2_vact) {
@@ -267,21 +278,61 @@ bool riser_reset_factory_cal(uint8_t ch) {
     return riser_set_u16_obj(ch, 0x1C, 1U);
 }
 
-void riser_apply_nvm_cal(uint8_t ch) {
-    if (ch > 1 || g_ch[ch].riser_fw < 500U) return;
+static bool riser_apply_nvm_cal_checked(uint8_t ch) {
+    if (ch > 1 || g_ch[ch].riser_fw < 500U) return true;
+    bool ok = true;
     uint8_t mask = g_nvm.cal_mask[ch];
     for (uint8_t slot = 0; slot < 4U; slot++) {
         if (mask & (1U << slot)) {
             uint32_t g = g_nvm.cal[ch][slot].gain;
             int32_t  o = g_nvm.cal[ch][slot].offset;
             if (g >= 10000U && g <= 120000U && o >= -8000 && o <= 8000) {
-                riser_set_cal(ch, k_nvm_to_riser_cal[slot], g, o);
+                if (!riser_set_cal(ch, k_nvm_to_riser_cal[slot], g, o)) ok = false;
             }
         }
     }
     if (g_ch[ch].riser_fw >= 503U) {
-        riser_set_quad(ch, g_nvm.cal_k2[ch][0], g_nvm.cal_k2[ch][1]);
+        if (!riser_set_quad(ch, g_nvm.cal_k2[ch][0], g_nvm.cal_k2[ch][1])) ok = false;
     }
+    return ok;
+}
+
+void riser_apply_nvm_cal(uint8_t ch) {
+    (void)riser_apply_nvm_cal_checked(ch);
+}
+
+bool riser_sync_channel(uint8_t ch) {
+    if (ch > 1) return false;
+    psu_ch_t *c = &g_ch[ch];
+    uint16_t v = 0;
+    if (!riser_get_u16(ch, 0x01, &v) || v == 0U) return false;
+    c->riser_fw = v;
+    if (riser_get_u16(ch, 0x02, &v)) c->riser_hw = v;
+    if (riser_get_u16(ch, 0x15, &v)) c->pmax_raw = v;
+
+    bool ok = true;
+    if (!riser_set_u16_obj(ch, 0x03, c->ovp_raw)) ok = false;
+    else c->ovp_dirty = false;
+    if (!riser_set_u16_obj(ch, 0x04, c->ocp_raw)) ok = false;
+    else c->ocp_dirty = false;
+
+    if (!riser_apply_nvm_cal_checked(ch)) ok = false;
+
+    if (c->riser_fw >= 504U) {
+        if (!riser_set_u16_obj(ch, 0x1F, c->v_slew_cps)) ok = false;
+        if (!riser_set_u16_obj(ch, 0x20, c->p_soft_raw)) ok = false;
+    }
+    if (ok && c->riser_fw >= 506U) {
+        // Sync-ack (val=1) clears s_sync_needed while keeping s_wdt_reset readable
+        if (!riser_set_u16_obj(ch, 0x22, 1U)) ok = false;
+    }
+    if (ok) c->synced_once = true;
+    return ok;
+}
+
+void riser_test_drop_link(uint8_t ch, uint32_t duration_ms) {
+    if (ch > 1 || duration_ms == 0U) return;
+    g_ch[ch].drop_until_ms = millis() + duration_ms;
 }
 
 void riser_link_init(void) {
@@ -320,19 +371,39 @@ void riser_link_init(void) {
         g_ch[ch].isp_err    = isp_err[ch];
         g_ch[ch].ovp_raw    = PSU_RAW_MAX_PROT;
         g_ch[ch].ocp_raw    = PSU_RAW_MAX_PROT;
-        uint16_t v = 0;
-        if (riser_get_u16(ch, 0x01, &v)) g_ch[ch].riser_fw = v;
-        if (riser_get_u16(ch, 0x02, &v)) g_ch[ch].riser_hw = v;
-        if (riser_get_u16(ch, 0x15, &v)) g_ch[ch].pmax_raw = v;
-        g_ch[ch].out_req = false; // Always boot with outputs safely OFF
-        riser_apply_nvm_cal(ch);  // Overlay Sector 15 user calibration if active
+        g_ch[ch].out_req    = false; // Always boot with outputs safely OFF
     }
-    // Restore saved Sector 15 settings (or clean defaults if blank); overrides stale riser EEPROM OCP
+    // Load Sector 15 settings into RAM first, then perform authoritative full riser sync
     psu_nvm_apply_settings();
+    for (uint8_t ch = 0; ch < 2; ch++) {
+        if (!riser_sync_channel(ch)) {
+            scpi_push_error(-310); // Will auto-retry in poll loop (M11)
+        }
+    }
 }
 
 static void poll_one_channel(uint8_t ch) {
     psu_ch_t *c = &g_ch[ch];
+
+    // Guarded M1 test hook: hold UART silent for requested duration
+    if (c->drop_until_ms != 0U) {
+        if ((int32_t)(millis() - c->drop_until_ms) < 0) {
+            if ((uint32_t)(millis() - c->last_rx_ms) > 500U && c->comm_ok) {
+                c->comm_ok = false;
+                if (c->out_req) {
+                    c->out_req    = false;
+                    c->comm_fault = true;
+                }
+            }
+            return;
+        }
+        c->drop_until_ms = 0U;
+    }
+
+    // Retry boot identification if GET 0x01 failed at startup (M11)
+    if (c->riser_fw == 0U) {
+        (void)riser_sync_channel(ch);
+    }
 
     // Push pending OVP and OCP updates before normal 0x16 setpoint/output frame
     if (c->ovp_dirty) {
@@ -342,7 +413,10 @@ static void poll_one_channel(uint8_t ch) {
         if (riser_set_u16_obj(ch, 0x04, c->ocp_raw)) c->ocp_dirty = false;
     }
 
-    uint8_t ctrl = (c->out_req ? 0x01U : 0x00U) | (c->ack_req ? 0x02U : 0x00U);
+    // Bit 7 identifies OpenFront >= 0.5.2 for H1/M1 sync interlock (R1)
+    uint8_t ctrl = RCTRL_OPEN_FRONT |
+                   (c->out_req ? RCTRL_OUT_ON : 0x00U) |
+                   (c->ack_req ? RCTRL_ACK    : 0x00U);
     uint8_t tx[7] = {
         0x16, ctrl,
         (uint8_t)(c->v_set_raw >> 8), (uint8_t)(c->v_set_raw & 0xFF),
@@ -370,15 +444,41 @@ static void poll_one_channel(uint8_t ch) {
         c->status    = rx[1];
         c->v_act_raw = (uint16_t)((rx[2] << 8) | rx[3]);
         c->i_act_raw = (uint16_t)((rx[4] << 8) | rx[5]);
+        c->extra     = rx[6];
         c->comm_ok   = true;
         c->rx_ok_cnt++;
         c->last_rx_ms = millis();
+
+        // H1: detect unexpected riser boot/WDT reset, keep OFF, report error, re-sync all state
+        if ((c->extra & REXTRA_SYNC_REQ) && c->riser_fw >= 506U) {
+            if (c->synced_once) {
+                c->out_req     = false;
+                c->reset_fault = true;
+                scpi_push_error(-310);
+            }
+            if (riser_sync_channel(ch)) {
+                c->extra &= (uint8_t)~REXTRA_SYNC_REQ;
+            }
+        }
+
+        // M1: mirror latched comm-loss fault from riser (skip re-latch on the poll that sends ACK)
+        if (c->extra & REXTRA_COMM_LOST) {
+            c->out_req = false;
+            if (!c->ack_req) c->comm_fault = true;
+        } else if (c->ack_req) {
+            c->comm_fault = false;
+        }
+
         if (c->ack_req) c->ack_req = false;
         // Sync out_req off if riser tripped an alarm
         if (c->status & RSTAT_ALARM_MASK) c->out_req = false;
     } else {
         c->rx_err_cnt++;
         if ((uint32_t)(millis() - c->last_rx_ms) > 500U) {
+            if (c->comm_ok && c->out_req) {
+                c->out_req    = false;
+                c->comm_fault = true;
+            }
             c->comm_ok = false;
         }
     }
@@ -487,28 +587,37 @@ void psu_nvm_apply_settings(void) {
     psu_set_output(1, false);
     psu_set_tracking(false);
     for (uint8_t ch = 0; ch < 2; ch++) {
-        g_ch[ch].v_set_raw = (g_nvm.v_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.v_set_raw[ch] : 0;
-        g_ch[ch].i_set_raw = (g_nvm.i_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.i_set_raw[ch] : 2560;
+        g_ch[ch].v_set_raw  = (g_nvm.v_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.v_set_raw[ch] : 0;
+        g_ch[ch].i_set_raw  = (g_nvm.i_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.i_set_raw[ch] : 2560;
         uint16_t ovp = (g_nvm.ovp_raw[ch] > 0 && g_nvm.ovp_raw[ch] <= PSU_RAW_MAX_PROT)
                        ? g_nvm.ovp_raw[ch] : PSU_RAW_MAX_PROT;
         uint16_t ocp = (g_nvm.ocp_raw[ch] > 0 && g_nvm.ocp_raw[ch] <= PSU_RAW_MAX_PROT)
                        ? g_nvm.ocp_raw[ch] : PSU_RAW_MAX_PROT;
         psu_set_ovp_raw(ch, ovp);
         psu_set_ocp_raw(ch, ocp);
+        g_ch[ch].v_slew_cps = g_nvm.v_slew_cps[ch];
+        g_ch[ch].p_soft_raw = (g_nvm.p_soft_raw[ch] <= 4762U) ? g_nvm.p_soft_raw[ch] : 0U;
         if (g_ch[ch].riser_fw >= 504U) {
-            psu_set_v_slew(ch, g_nvm.v_slew_cps[ch]);
-            psu_set_p_soft(ch, (g_nvm.p_soft_raw[ch] <= 4762U) ? g_nvm.p_soft_raw[ch] : 0U);
+            (void)psu_set_v_slew(ch, g_ch[ch].v_slew_cps);
+            (void)psu_set_p_soft(ch, g_ch[ch].p_soft_raw);
         }
     }
     if (g_nvm.tracking) psu_set_tracking(true);
 }
 
+static bool ch_has_fault(uint8_t ch) {
+    const psu_ch_t *c = &g_ch[ch];
+    return ((c->status & RSTAT_ALARM_MASK) != 0U) ||
+           c->reset_fault || c->comm_fault ||
+           ((c->extra & (REXTRA_SYNC_REQ | REXTRA_COMM_LOST)) != 0U);
+}
+
 void psu_set_output(uint8_t ch, bool on) {
     if (ch > 1) return;
-    if (on && (g_ch[ch].status & RSTAT_ALARM_MASK)) return;
+    if (on && ch_has_fault(ch)) return;
     g_ch[ch].out_req = on;
     if (g_tracking) {
-        if (!on || !(g_ch[ch ^ 1U].status & RSTAT_ALARM_MASK)) {
+        if (!on || !ch_has_fault(ch ^ 1U)) {
             g_ch[ch ^ 1U].out_req = on;
         }
     }
@@ -517,6 +626,11 @@ void psu_set_output(uint8_t ch, bool on) {
 void psu_ack_alarms(uint8_t ch) {
     if (ch > 1) return;
     g_ch[ch].ack_req = true;
+    if (g_ch[ch].reset_fault && g_ch[ch].riser_fw >= 506U) {
+        (void)riser_set_u16_obj(ch, 0x22, 0U); // Clear latched riser WDT flag once acknowledged
+    }
+    g_ch[ch].reset_fault = false;
+    g_ch[ch].comm_fault  = false;
 }
 
 void psu_set_tracking(bool on) {

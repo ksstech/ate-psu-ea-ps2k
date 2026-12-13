@@ -7,7 +7,7 @@
 const uint32_t OscRateIn = 12000000;
 const uint32_t ExtRateIn = 0;
 
-#define RISER_OPEN_FW_VER 505U   // 0x01F9 = OpenRiser v5.05 (WDTOF boot flag + 180 Hz V_min/I_peak latch)
+#define RISER_OPEN_FW_VER 506U   // 0x01FA = OpenRiser v5.06 (H1/H2/M1/M2/L1/L2/L12/L14/A5 safety hardening)
 
 // Status bits (exact match with stock V4.06 0x17 frame)
 #define RSTAT_OUT_ON      (1U << 0)
@@ -18,11 +18,27 @@ const uint32_t ExtRateIn = 0;
 #define RSTAT_OT          (1U << 7)
 #define RSTAT_ALARM_MASK  (RSTAT_OVP | RSTAT_OCP | RSTAT_OPP | RSTAT_OT)
 
+// 0x16 control byte bits (bit 7 identifies OpenFront >= 0.5.2; stock V3.02 sends 0x00..0x03)
+#define RCTRL_OUT_ON      (1U << 0)
+#define RCTRL_ACK         (1U << 1)
+#define RCTRL_OPEN_FRONT  (1U << 7)
+
+// 0x17 byte 6 extra flags (verified unused by stock V3.02 at 0x8348..0x8386)
+#define REXTRA_SYNC_REQ   (1U << 0) // Fresh boot/reset awaiting OpenFront re-sync ack
+#define REXTRA_WDT_BOOT   (1U << 1) // Previous reset was caused by WWDT
+#define REXTRA_COMM_LOST  (1U << 2) // Latched comms timeout (>1.5 s after link was active)
+#define REXTRA_FAULT_INJ  (1U << 3) // Guarded fault injection currently active
+#define REXTRA_NTC_FAULT  (1U << 4) // NTC open/short plausibility fault
+
 // Stock V4.06 verified OTP hysteresis thresholds (AD7 NTC, lower = hotter)
-#define OTP_TRIP_THRES    0x3300U // 13,056
-#define OTP_CLEAR_THRES   0x3A00U // 14,848
-#define OPP_DEBOUNCE_MS   500U
-#define COMM_TIMEOUT_MS   1500U
+#define OTP_TRIP_THRES       0x3300U // 13,056
+#define OTP_CLEAR_THRES      0x3A00U // 14,848
+#define NTC_OS16_MIN         512U    // Shorted NTC floor (~0.8% FS)
+#define NTC_OS16_MAX         64000U  // Open NTC ceiling (~97.7% FS)
+#define PMAX_ABS_MAX         4762U   // 120.0 W upper clamp (prevents pmax + 100 u16 wrap)
+#define OPP_DEBOUNCE_MS      500U
+#define COMM_TIMEOUT_MS      1500U
+#define FAULT_INJ_TIMEOUT_MS 10000U  // Auto-expire guarded fault injection after 10 s
 
 static ee_id       s_id;
 static ee_cal      s_cal;
@@ -35,35 +51,41 @@ static int16_t          s_k2_vset_w = 0;
 static int16_t          s_k2_vact_w = 0;
 static volatile uint16_t s_v_slew_cps = 0; // 0=instant, else raw V counts/sec (1..65535)
 static volatile uint16_t s_p_soft     = 0; // 0=off, else soft power cap raw (1..4762; 3968=100W)
-static volatile uint16_t s_inj_flags  = 0; // Guarded test injection: bit0=OPP, bit1=OTP
-static volatile uint16_t s_inj_temp   = 0; // Synthetic temp_cal when bit1 set
-static volatile uint16_t s_wdt_reset  = 0; // 1 if previous reset was caused by WWDT
-static volatile uint16_t s_v_min      = 0; // 180 Hz latched min voltage raw while ON
-static volatile uint16_t s_i_peak     = 0; // 180 Hz latched peak current raw
-static volatile bool     s_peak_armed = false;
-static volatile bool     s_peak_reset = false;
-static uint32_t          s_v_ramp_m   = 0; // Slew accumulator in milli-counts (raw * 1000)
-static uint32_t          s_i_pcap_q8  = 0; // IIR-damped power-foldback current cap (raw << 8)
+static volatile uint16_t s_inj_flags    = 0; // Guarded test injection: bit0=OPP, bit1=OTP, bit2=WDT
+static volatile uint16_t s_inj_temp     = 0; // Synthetic temp_cal when bit1 set (< OTP_TRIP_THRES)
+static volatile uint32_t s_inj_start_ms = 0; // Timestamp for 10 s auto-expiry
+static volatile uint16_t s_wdt_reset    = 0; // 1 if previous reset was caused by WWDT
+static volatile bool     s_sync_needed  = true;  // Set at boot; cleared by OpenFront OBJ 0x22 sync-ack
+static volatile bool     s_comm_lost    = false; // Latched on comm loss after s_comm_seen
+static volatile bool     s_open_front   = false; // Set when front sends RCTRL_OPEN_FRONT (0x80)
+static volatile bool     s_ntc_fault    = false; // Latched when AD7 is outside NTC plausibility window
+static volatile uint16_t s_v_min        = 0; // Latched min voltage raw while ON
+static volatile uint16_t s_i_peak       = 0; // Latched peak current raw
+static volatile bool     s_peak_armed   = false;
+static volatile bool     s_peak_reset   = false;
+static uint32_t          s_v_ramp_m     = 0; // Slew accumulator in milli-counts (raw * 1000)
+static uint32_t          s_i_pcap_q8    = 0; // IIR-damped power-foldback current cap (raw << 8)
 
-static volatile uint32_t s_ms         = 0;
-static volatile uint32_t s_last_rx_ms = 0;
-static volatile bool     s_comm_seen  = false;
-static volatile bool     s_out_req    = false;
-static volatile bool     s_ack_req    = false;
-static volatile uint16_t s_v_set      = 0;
-static volatile uint16_t s_i_set      = 0;
-static volatile uint16_t s_ovp        = 28160;
-static volatile uint16_t s_ocp        = 28160;
-static volatile uint8_t  s_pwm_bits   = 13; // 13-bit = 8.79 kHz, 5.9 mV LSB (selectable 10/12/13/14 via OBJ 0x1A)
-static volatile bool     s_pwm_reconf = false;
+static volatile uint32_t s_ms           = 0;
+static volatile uint32_t s_last_rx_ms   = 0;
+static volatile bool     s_comm_seen    = false;
+static volatile bool     s_out_req      = false;
+static volatile bool     s_ack_req      = false;
+static volatile uint16_t s_v_set        = 0;
+static volatile uint16_t s_i_set        = 0;
+static volatile uint16_t s_ovp          = 28160;
+static volatile uint16_t s_ocp          = 28160;
+static uint8_t           s_pwm_bits     = 13; // Active timer resolution (mutated only in main loop)
+static volatile uint8_t  s_pwm_req      = 13; // Pending resolution request from UART ISR
+static volatile bool     s_pwm_reconf   = false;
 
-static volatile uint8_t  s_status     = 0;
-static volatile uint16_t s_v_act      = 0;
-static volatile uint16_t s_i_act      = 0;
-static volatile int32_t  s_i_signed   = 0;
-static volatile uint16_t s_temp_cal   = 20000;
-static volatile uint16_t s_therm_pwm  = 0;
-static volatile uint16_t s_adc_os16[8]; // 16-bit oversampled ADC per channel (0..65520)
+static volatile uint8_t  s_status       = 0;
+static volatile uint16_t s_v_act        = 0;
+static volatile uint16_t s_i_act        = 0;
+static volatile int32_t  s_i_signed     = 0;
+static volatile uint16_t s_temp_cal     = 20000;
+static volatile uint16_t s_therm_pwm    = 0;
+static volatile uint16_t s_adc_os16[8]; // Coherent 16-bit oversampled ADC snapshot (0..65520)
 
 // 3-sample median history + 16-bit fixed-point IIR state per ADC channel
 static uint16_t s_med_hist[8][3];
@@ -75,6 +97,7 @@ static bool     s_cc_mode = false;
 
 static uint8_t  s_rxbuf[20];
 static uint8_t  s_rxlen = 0;
+static uint32_t s_rx_last_ms = 0;
 
 void SystemInit(void) {
     // LPC1315 riser uses internal 12 MHz IRC x 6 = 72 MHz (no external XTAL)
@@ -168,8 +191,14 @@ static void pwm_write_channel(LPC_TIMER_T *tmr, uint8_t mat, uint32_t duty14) {
     Chip_TIMER_SetMatch(tmr, mat, (int32_t)(max_val - d));
 }
 
-static void pwm_configure_timers(uint8_t bits) {
-    if (bits != 10 && bits != 12 && bits != 13 && bits != 14) bits = 12;
+static void pwm_update_all(uint16_t v_set, uint16_t i_set, uint16_t therm_pwm) {
+    pwm_write_channel(LPC_TIMER32_1, 1, cal_pwm14(CAL_VOLT_SET, v_set));
+    pwm_write_channel(LPC_TIMER16_1, 0, cal_pwm14(CAL_CURR_SET, i_set));
+    pwm_write_channel(LPC_TIMER32_1, 0, cal_pwm14(CAL_UNK1_SET, therm_pwm));
+}
+
+static void pwm_configure_timers(uint8_t bits, uint16_t v_init, uint16_t i_init, uint16_t therm_init) {
+    if (bits != 10 && bits != 12 && bits != 13 && bits != 14) bits = 13;
     s_pwm_bits = bits;
     uint32_t period = (1UL << bits) - 1UL;
     // PR=1 for 10-bit (35.16 kHz exact match to stock V4.06); PR=0 for 12/13/14-bit (17.58/8.79/4.39 kHz)
@@ -185,16 +214,13 @@ static void pwm_configure_timers(uint8_t bits) {
         Chip_TIMER_SetMatch(tmrs[i], 3, (int32_t)period);
         Chip_TIMER_ResetOnMatchEnable(tmrs[i], 3);
         tmrs[i]->PWMC = (1U << 0) | (1U << 1);
+    }
+    // Preload calibrated MRs before enabling timers (eliminates H2 wrong-duty/dropout window)
+    pwm_write_channel(LPC_TIMER16_0, 0, cal_pwm14(CAL_UNK2_SET, 25600U));
+    pwm_update_all(v_init, i_init, therm_init);
+    for (int i = 0; i < 3; i++) {
         Chip_TIMER_Enable(tmrs[i]);
     }
-    // Aux PWM3 (PIO0_8, CT16B0_MAT0): stock V4.06 drives constant 25600 via OBJ 0F
-    pwm_write_channel(LPC_TIMER16_0, 0, cal_pwm14(CAL_UNK2_SET, 25600U));
-}
-
-static void pwm_update_all(uint16_t v_set, uint16_t i_set, uint16_t therm_pwm) {
-    pwm_write_channel(LPC_TIMER32_1, 1, cal_pwm14(CAL_VOLT_SET, v_set));
-    pwm_write_channel(LPC_TIMER16_1, 0, cal_pwm14(CAL_CURR_SET, i_set));
-    pwm_write_channel(LPC_TIMER32_1, 0, cal_pwm14(CAL_UNK1_SET, therm_pwm));
 }
 
 // 1 ms SysTick: heartbeat on PIO0_1 (exact match to stock V4.06 0x050C) + millisecond clock
@@ -261,6 +287,7 @@ static void handle_frame(void) {
         s_last_rx_ms = s_ms;
         s_comm_seen  = true;
         uint8_t ctrl = s_rxbuf[1];
+        if (ctrl & RCTRL_OPEN_FRONT) s_open_front = true;
         uint16_t nv  = (uint16_t)((s_rxbuf[2] << 8) | s_rxbuf[3]);
         uint16_t ni  = (uint16_t)((s_rxbuf[4] << 8) | s_rxbuf[5]);
         if (nv > 25600U) nv = 25600U;
@@ -268,15 +295,22 @@ static void handle_frame(void) {
 
         s_v_set = nv;
         s_i_set = ni;
-        if (ctrl & 0x02U) s_ack_req = true;
-        s_out_req = (ctrl & 0x01U) != 0;
+        if (ctrl & RCTRL_ACK) s_ack_req = true;
+        s_out_req = (ctrl & RCTRL_OUT_ON) != 0;
+
+        uint8_t extra = 0;
+        if (s_sync_needed) extra |= REXTRA_SYNC_REQ;
+        if (s_wdt_reset)   extra |= REXTRA_WDT_BOOT;
+        if (s_comm_lost)   extra |= REXTRA_COMM_LOST;
+        if (s_inj_flags)   extra |= REXTRA_FAULT_INJ;
+        if (s_ntc_fault)   extra |= REXTRA_NTC_FAULT;
 
         uint8_t resp[8] = {
             0x17,
             s_status,
             (uint8_t)(s_v_act >> 8), (uint8_t)(s_v_act & 0xFF),
             (uint8_t)(s_i_act >> 8), (uint8_t)(s_i_act & 0xFF),
-            0x00,
+            extra,
             0x00
         };
         resp[7] = sum8(resp, 7);
@@ -350,7 +384,7 @@ static void handle_frame(void) {
                 resp[rlen++] = (uint8_t)(u >> 8);  resp[rlen++] = (uint8_t)(u);
                 break;
             }
-            case 0x1A: // PWM resolution bits (10, 12, or 14)
+            case 0x1A: // PWM resolution bits (10, 12, 13, or 14)
                 resp[rlen++] = 0;
                 resp[rlen++] = s_pwm_bits;
                 break;
@@ -404,55 +438,88 @@ static void handle_frame(void) {
             }
         } else if (len == 4U) { // SET u16
             uint16_t val = (uint16_t)((s_rxbuf[2] << 8) | s_rxbuf[3]);
+            uint16_t echo = 0xFFFFU; // Reject by default unless handled
             if (obj == 0x03 && val <= 28160U) {
                 s_ovp = val;
+                echo = val;
             } else if (obj == 0x04 && val <= 28160U) {
                 s_ocp = val;
-            } else if (obj == 0x1A && (val == 10U || val == 12U || val == 13U || val == 14U)) {
-                s_pwm_bits = (uint8_t)val;
+                echo = val;
+            } else if (obj == 0x1A && !(s_status & RSTAT_OUT_ON) &&
+                       (val == 10U || val == 12U || val == 13U || val == 14U)) {
+                s_pwm_req = (uint8_t)val;
                 s_pwm_reconf = true;
+                echo = val;
             } else if (obj == 0x1C && val == 1U) {
                 s_cal = s_factory_cal;
                 s_k2_vset = 0;
                 s_k2_vact = 0;
+                echo = val;
             } else if (obj == 0x1F) {
                 s_v_slew_cps = val;
-            } else if (obj == 0x20 && val <= 4762U) {
+                echo = val;
+            } else if (obj == 0x20 && val <= PMAX_ABS_MAX) {
                 s_p_soft = val;
-            } else if (obj == 0x22 && val == 0U) {
-                s_wdt_reset = 0U;
+                echo = val;
+            } else if (obj == 0x22 && (val == 0U || val == 1U)) {
+                // val=1: sync-ack only (preserves s_wdt_reset for diagnostics); val=0: clear both
+                s_sync_needed = false;
+                if (val == 0U) s_wdt_reset = 0U;
+                echo = val;
             } else if (obj == 0x23 && val == 0U) {
                 s_peak_reset = true;
                 s_peak_armed = false;
                 s_v_min = 0U;
                 s_i_peak = 0U;
+                echo = val;
             }
-            resp[rlen++] = (uint8_t)(val >> 8);
-            resp[rlen++] = (uint8_t)(val & 0xFF);
+            resp[rlen++] = (uint8_t)(echo >> 8);
+            resp[rlen++] = (uint8_t)(echo & 0xFF);
         } else if (len == 6U && obj == 0x1EU) { // SET 4-byte quadratic bow trims
             int16_t ks = (int16_t)((s_rxbuf[2] << 8) | s_rxbuf[3]);
             int16_t ka = (int16_t)((s_rxbuf[4] << 8) | s_rxbuf[5]);
             if (ks >= -500 && ks <= 500 && ka >= -500 && ka <= 500) {
                 s_k2_vset = ks;
                 s_k2_vact = ka;
+                resp[rlen++] = 0;
+            } else {
+                resp[rlen++] = 1;
             }
-            resp[rlen++] = 0;
         } else if (len == 6U && obj == 0x21U) { // SET 4-byte guarded fault-injection test
-            s_inj_flags = (uint16_t)((s_rxbuf[2] << 8) | s_rxbuf[3]);
-            s_inj_temp  = (uint16_t)((s_rxbuf[4] << 8) | s_rxbuf[5]);
-            resp[rlen++] = 0;
-        } else if (len == 10U && obj >= 0x0CU && obj <= 0x13U) { // SET 8-byte RAM cal
+            uint16_t fl = (uint16_t)((s_rxbuf[2] << 8) | s_rxbuf[3]);
+            uint16_t tv = (uint16_t)((s_rxbuf[4] << 8) | s_rxbuf[5]);
+            if (fl == 0U) {
+                s_inj_flags = 0U;
+                s_inj_temp  = 0U;
+                resp[rlen++] = 0;
+            } else if (fl == 1U || fl == 4U) { // OPP or WDT test trigger
+                s_inj_flags    = fl;
+                s_inj_temp     = 0U;
+                s_inj_start_ms = s_ms;
+                resp[rlen++] = 0;
+            } else if (fl == 2U && tv > 0U && tv < OTP_TRIP_THRES) { // Hot-only OTP injection
+                s_inj_flags    = 2U;
+                s_inj_temp     = tv;
+                s_inj_start_ms = s_ms;
+                resp[rlen++] = 0;
+            } else {
+                resp[rlen++] = 1; // Reject cold OTP or invalid flags
+            }
+        } else if (len == 10U && obj >= 0x0CU && obj <= 0x13U) { // SET 8-byte RAM cal (VSET/ISET/VACT/IACT only)
             uint8_t idx = (uint8_t)(obj - 0x0CU);
             uint32_t g = ((uint32_t)s_rxbuf[2] << 24) | ((uint32_t)s_rxbuf[3] << 16) |
                          ((uint32_t)s_rxbuf[4] << 8)  | ((uint32_t)s_rxbuf[5]);
             int32_t  o = (int32_t)(((uint32_t)s_rxbuf[6] << 24) | ((uint32_t)s_rxbuf[7] << 16) |
                                    ((uint32_t)s_rxbuf[8] << 8)  | ((uint32_t)s_rxbuf[9]));
-            // Sanity bounds to prevent wild DAC/ADC scaling
-            if (g >= 10000U && g <= 120000U && o >= -8000 && o <= 8000) {
+            // Defense-in-depth (L14): allow only VSET(0), ISET(1), VACT(4), IACT(5) within safe bounds
+            bool ok_idx = (idx == 0U || idx == 1U || idx == 4U || idx == 5U);
+            if (ok_idx && g >= 10000U && g <= 120000U && o >= -8000 && o <= 8000) {
                 s_cal.cal[idx].gain   = g;
                 s_cal.cal[idx].offset = o;
+                resp[rlen++] = 0;
+            } else {
+                resp[rlen++] = 1;
             }
-            resp[rlen++] = 0;
         }
 
         resp[0] = (uint8_t)(0x80U | (rlen & 0x0FU));
@@ -462,61 +529,86 @@ static void handle_frame(void) {
 }
 
 void UART_IRQHandler(void) {
-    uint32_t iir = LPC_USART->IIR;
+    (void)LPC_USART->IIR;
+    uint32_t now = s_ms;
+    // Time-based frame resync (L2): discard stale partial frames > 2 ms old
+    if (s_rxlen > 0U && (uint32_t)(now - s_rx_last_ms) > 2U) {
+        s_rxlen = 0U;
+    }
     while (LPC_USART->LSR & UART_LSR_RDR) {
         uint8_t b = (uint8_t)LPC_USART->RBR;
+        s_rx_last_ms = now;
         if (s_rxlen < sizeof(s_rxbuf)) s_rxbuf[s_rxlen++] = b;
     }
     if (s_rxlen >= 3U) {
         uint8_t want = (uint8_t)((s_rxbuf[0] & 0x0FU) + 1U);
-        if (s_rxlen >= want) {
+        if (want < 3U || want > sizeof(s_rxbuf)) {
+            s_rxlen = 0U;
+        } else if (s_rxlen >= want) {
             if (sum8(s_rxbuf, want - 1U) == s_rxbuf[want - 1U]) {
                 handle_frame();
             }
-            s_rxlen = 0;
+            s_rxlen = 0U;
         }
-    }
-    if (s_rxlen && ((iir & UART_IIR_INTID_MASK) == UART_IIR_INTID_CTI)) {
-        s_rxlen = 0;
     }
 }
 
-static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i, int32_t i_sgn, uint16_t temp) {
+static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i, int32_t i_sgn,
+                                         uint16_t temp, const uint16_t os16[8]) {
     // Atomic snapshot of ISR-written control inputs
     __disable_irq();
-    uint16_t v_set      = s_v_set;
-    uint16_t i_set      = s_i_set;
-    uint16_t ovp        = s_ovp;
-    uint16_t ocp        = s_ocp;
-    uint16_t v_slew_cps = s_v_slew_cps;
-    uint16_t p_soft     = s_p_soft;
-    uint16_t inj_flags  = s_inj_flags;
-    uint16_t inj_temp   = s_inj_temp;
-    bool     out_req    = s_out_req;
-    bool     ack_req    = s_ack_req;
-    bool     peak_rst   = s_peak_reset;
-    bool     peak_armed = s_peak_armed;
-    uint16_t v_min      = s_v_min;
-    uint16_t i_peak     = s_i_peak;
-    bool     seen       = s_comm_seen;
-    uint32_t last_rx    = s_last_rx_ms;
-    s_ack_req           = false;
-    s_peak_reset        = false;
+    uint16_t v_set       = s_v_set;
+    uint16_t i_set       = s_i_set;
+    uint16_t ovp         = s_ovp;
+    uint16_t ocp         = s_ocp;
+    uint16_t v_slew_cps  = s_v_slew_cps;
+    uint16_t p_soft      = s_p_soft;
+    uint16_t inj_flags   = s_inj_flags;
+    uint16_t inj_temp    = s_inj_temp;
+    uint32_t inj_start   = s_inj_start_ms;
+    bool     out_req     = s_out_req;
+    bool     ack_req     = s_ack_req;
+    bool     peak_rst    = s_peak_reset;
+    bool     peak_armed  = s_peak_armed;
+    uint16_t v_min       = s_v_min;
+    uint16_t i_peak      = s_i_peak;
+    bool     seen        = s_comm_seen;
+    uint32_t last_rx     = s_last_rx_ms;
+    bool     open_front  = s_open_front;
+    bool     sync_needed = s_sync_needed;
+    bool     comm_lost   = s_comm_lost;
+    bool     wdt_boot    = (s_wdt_reset != 0U);
+    s_ack_req            = false;
+    s_peak_reset         = false;
     __enable_irq();
 
-    bool comm_alive = seen && ((uint32_t)(s_ms - last_rx) < COMM_TIMEOUT_MS);
-    if (!comm_alive && inj_flags != 0) {
-        inj_flags = 0;
+    // Auto-expire guarded fault injection after 10 s (M2)
+    if (inj_flags != 0U && (uint32_t)(s_ms - inj_start) >= FAULT_INJ_TIMEOUT_MS) {
+        inj_flags = 0U;
         __disable_irq();
-        s_inj_flags = 0;
+        s_inj_flags = 0U;
+        __enable_irq();
+    }
+
+    bool comm_alive = seen && ((uint32_t)(s_ms - last_rx) < COMM_TIMEOUT_MS);
+    // Latch comm loss only after link was previously active (M1 + R2)
+    if (seen && !comm_alive) {
+        comm_lost = true;
+        out_req   = false;
+        inj_flags = 0U;
+        __disable_irq();
+        s_comm_lost = true;
+        s_out_req   = false;
+        s_inj_flags = 0U;
         __enable_irq();
     }
 
     uint8_t st = s_status;
-    uint16_t pmax = s_id.max_out_power ? s_id.max_out_power : 4762U;
+    uint16_t pmax = (s_id.max_out_power > 0U && s_id.max_out_power <= PMAX_ABS_MAX)
+                    ? s_id.max_out_power : PMAX_ABS_MAX;
     uint16_t p = (uint16_t)(((uint32_t)v * (uint32_t)i) >> 16);
     if (inj_flags & 1U) p = (uint16_t)(pmax + 100U); // Guarded OPP test injection
-    if (inj_flags & 2U) temp = inj_temp;             // Guarded OTP/thermal test injection
+    if (inj_flags & 2U) temp = inj_temp;             // Guarded hot-only OTP injection
     bool tripped = false;
 
     // 1. OVP (active EVEN when output is OFF - exact match to stock V4.06 0x18B8)
@@ -529,7 +621,7 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
         st |= RSTAT_OCP;
         tripped = true;
     }
-    // 3. OPP (500 ms debounce against EEPROM max_out_power)
+    // 3. OPP (500 ms debounce against clamped EEPROM max_out_power)
     if (p > pmax) {
         if (s_opp_cnt < OPP_DEBOUNCE_MS) s_opp_cnt = (uint16_t)(s_opp_cnt + dt_ms);
         if (s_opp_cnt >= OPP_DEBOUNCE_MS) {
@@ -539,18 +631,34 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
     } else {
         s_opp_cnt = 0;
     }
-    // 4. OTP with exact stock V4.06 hysteresis (< 0x3300 trip, > 0x3A00 clear)
-    if (s_ot_latched) {
-        if (temp > OTP_CLEAR_THRES) {
-            s_ot_latched = false;
-            st &= (uint8_t)~RSTAT_OT;
-        } else {
-            st |= RSTAT_OT;
-        }
-    } else if (temp != 0 && temp < OTP_TRIP_THRES) {
+    // 4. OTP with exact stock V4.06 hysteresis (< 0x3300 trip, > 0x3A00 clear) + NTC plausibility (L1)
+    uint16_t ntc_os16 = os16[7];
+    bool ntc_bad = !(inj_flags & 2U) && (ntc_os16 < NTC_OS16_MIN || ntc_os16 > NTC_OS16_MAX || temp == 0U);
+    if (ntc_bad) {
+        s_ntc_fault  = true;
         s_ot_latched = true;
         st |= RSTAT_OT;
         tripped = true;
+    } else if (s_ntc_fault) {
+        if (ntc_os16 >= (NTC_OS16_MIN + 256U) && ntc_os16 <= (NTC_OS16_MAX - 512U) && temp > OTP_CLEAR_THRES) {
+            s_ntc_fault = false;
+        } else {
+            st |= RSTAT_OT;
+        }
+    }
+    if (!s_ntc_fault) {
+        if (s_ot_latched) {
+            if (temp > OTP_CLEAR_THRES) {
+                s_ot_latched = false;
+                st &= (uint8_t)~RSTAT_OT;
+            } else {
+                st |= RSTAT_OT;
+            }
+        } else if (temp != 0U && temp < OTP_TRIP_THRES) {
+            s_ot_latched = true;
+            st |= RSTAT_OT;
+            tripped = true;
+        }
     }
 
     if (tripped) {
@@ -560,25 +668,37 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
         __enable_irq();
     }
 
-    // 5. Thermal PWM curve on PIO0_13 (exact stock V4.06 0x1C50)
+    // 5. Thermal PWM curve on PIO0_13 (exact stock V4.06 0x1C50); force max on OTP inj / NTC fault
     int32_t t_pwm = 2 * (25600 - (int32_t)temp);
     if (t_pwm < 0) t_pwm = 0;
     if (temp < 16384U) {
         t_pwm += 20 * (16384 - (int32_t)temp);
     }
     if (t_pwm > 45056) t_pwm = 45056;
-    uint16_t therm_pwm = (uint16_t)t_pwm;
+    uint16_t therm_pwm = ((inj_flags & 2U) || s_ntc_fault) ? 45056U : (uint16_t)t_pwm;
 
-    // 6. Alarm-clear live gate (exact stock V4.06 0x1BF8)
+    // 6. Alarm-clear live gate (exact stock V4.06 0x1BF8) + comm-loss latch clear
     if (ack_req) {
         if (p <= pmax && v < ovp && i < ocp && !s_ot_latched) {
             st &= (uint8_t)~RSTAT_ALARM_MASK;
         }
+        if (comm_alive) comm_lost = false;
+    }
+    // R1 stock-front fallback: clear comm-loss / WDT block on explicit OFF cycle only AFTER stock front is seen
+    if (seen && !open_front && !out_req) {
+        if (comm_alive) comm_lost = false;
+        if (wdt_boot) {
+            wdt_boot = false;
+            __disable_irq();
+            s_wdt_reset = 0U;
+            __enable_irq();
+        }
     }
 
-    // 7. Comms watchdog (fail-safe OFF if front stops polling > 1.5s)
-    bool prev_on = (st & RSTAT_OUT_ON) != 0;
-    bool want_on = out_req && comm_alive && ((st & RSTAT_ALARM_MASK) == 0);
+    // 7. Comms watchdog + H1 sync interlock (R1: strict on OpenFront, safe-OFF on stock WDT boot)
+    bool prev_on    = (st & RSTAT_OUT_ON) != 0;
+    bool boot_block = open_front ? sync_needed : wdt_boot;
+    bool want_on    = out_req && comm_alive && !comm_lost && !boot_block && ((st & RSTAT_ALARM_MASK) == 0);
     // Hardware zero-volt gate (exact stock V4.06 0x1F4E: PIO0_17 disabled if V_set == 0)
     output_hw_enable(want_on && (v_set > 0));
     if (want_on) st |= RSTAT_OUT_ON;
@@ -645,14 +765,20 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
         i_peak = i;
     }
 
-    // Publish coherent telemetry snapshot to UART ISR
+    // Publish coherent telemetry snapshot (incl. paired ADC channels A5) to UART ISR
     __disable_irq();
-    s_status    = st;
-    s_v_act     = v;
-    s_i_act     = i;
-    s_i_signed  = i_sgn;
-    s_temp_cal  = temp;
-    s_therm_pwm = therm_pwm;
+    s_status      = st;
+    s_comm_lost   = comm_lost;
+    s_v_act       = v;
+    s_i_act       = i;
+    s_i_signed    = i_sgn;
+    s_temp_cal    = temp;
+    s_therm_pwm   = therm_pwm;
+    s_adc_os16[0] = os16[0];
+    s_adc_os16[1] = os16[1];
+    s_adc_os16[5] = os16[5];
+    s_adc_os16[6] = os16[6];
+    s_adc_os16[7] = os16[7];
     if (!s_peak_reset) {
         s_v_min      = v_min;
         s_i_peak     = i_peak;
@@ -710,9 +836,8 @@ int main(void) {
     Chip_ADC_Init(LPC_ADC, &adc_cfg);
     LPC_ADC->CR = ADC_CR_CLKDIV(71U);
 
-    // Init PWM timers (default 13-bit = 8.79 kHz, 5.9 mV LSB: monotonic 10 mV steps + minimal mid-duty bow)
-    pwm_configure_timers(13);
-    pwm_update_all(s_v_set, s_i_set, 0);
+    // Init PWM timers (default 13-bit = 8.79 kHz, 5.9 mV LSB) with preloaded MRs
+    pwm_configure_timers(13, s_v_set, s_i_set, 0);
 
     // Init 500 kbps UART (1-byte RX trigger for zero-latency GET/SET/poll frames)
     Chip_UART_Init(LPC_USART);
@@ -728,15 +853,27 @@ int main(void) {
     riser_wdt_init_250ms();
 
     static const uint8_t scan_ch[5] = { 0, 1, 5, 6, 7 };
+    uint16_t os16_local[8] = { 0 };
     uint32_t last_ctrl_ms = s_ms;
 
     while (1) {
-        riser_wdt_feed();
+        // Guarded WDT test (flag bit 2) stops feeding so hardware 250 ms WWDT triggers cleanly
+        if (!(s_inj_flags & 4U)) {
+            riser_wdt_feed();
+        }
 
+        // Apply pending PWM resolution change safely in main loop while OFF (H2)
+        bool do_reconf = false;
+        uint8_t req_bits = s_pwm_bits;
+        __disable_irq();
         if (s_pwm_reconf) {
             s_pwm_reconf = false;
-            pwm_configure_timers(s_pwm_bits);
+            if (!(s_status & RSTAT_OUT_ON)) {
+                req_bits  = s_pwm_req;
+                do_reconf = true;
+            }
         }
+        __enable_irq();
 
         // Atomic calibration table snapshot for coherent ADC + PWM math
         __disable_irq();
@@ -745,15 +882,19 @@ int main(void) {
         s_k2_vact_w = s_k2_vact;
         __enable_irq();
 
-        // Scan all 5 ADC channels with 32x oversampling @ 1.0 MHz + median + shift-3 IIR
-        for (int k = 0; k < 5; k++) {
-            uint8_t ch = scan_ch[k];
-            s_adc_os16[ch] = adc_sample_oversampled16(ch);
+        if (do_reconf) {
+            pwm_configure_timers(req_bits, s_v_set, s_i_set, s_therm_pwm);
         }
 
-        int32_t vc = cal_adc_signed(CAL_VOLT_READ, s_adc_os16[5]);
-        int32_t ic = cal_adc_signed(CAL_CURR_READ, s_adc_os16[1]);
-        int32_t tc = cal_adc_signed(CAL_TEMP_READ, s_adc_os16[7]);
+        // Scan all 5 ADC channels into local buffer for coherent publication (A5)
+        for (int k = 0; k < 5; k++) {
+            uint8_t ch = scan_ch[k];
+            os16_local[ch] = adc_sample_oversampled16(ch);
+        }
+
+        int32_t vc = cal_adc_signed(CAL_VOLT_READ, os16_local[5]);
+        int32_t ic = cal_adc_signed(CAL_CURR_READ, os16_local[1]);
+        int32_t tc = cal_adc_signed(CAL_TEMP_READ, os16_local[7]);
 
         uint16_t v_act    = (vc < 0) ? 0 : (vc > 65535 ? 65535 : (uint16_t)vc);
         uint16_t i_act    = (ic < 0) ? 0 : (ic > 65535 ? 65535 : (uint16_t)ic);
@@ -763,6 +904,6 @@ int main(void) {
         uint32_t dt  = now - last_ctrl_ms;
         last_ctrl_ms = now;
 
-        eval_protections_and_control(dt, v_act, i_act, ic, temp_cal);
+        eval_protections_and_control(dt, v_act, i_act, ic, temp_cal, os16_local);
     }
 }
