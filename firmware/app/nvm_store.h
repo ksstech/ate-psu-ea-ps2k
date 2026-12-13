@@ -23,7 +23,8 @@ typedef struct {
     uint8_t  cal_mask[2];     // bit 0..3: Vset, Iset, Vact, Iact user cal active
     uint8_t  rsv0;
     nvm_cal_pair_t cal[2][4]; // 64 bytes (2 ch x 4 pairs)
-    uint8_t  pad[256 - 96 - 4];
+    int16_t  cal_k2[2][2];    // 8 bytes: [ch][0]=vset_k2, [ch][1]=vact_k2 (0 in legacy slots)
+    uint8_t  pad[256 - 104 - 4];
     uint32_t crc32;
 } nvm_record_t;
 

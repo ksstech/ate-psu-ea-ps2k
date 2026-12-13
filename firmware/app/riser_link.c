@@ -191,6 +191,39 @@ bool riser_get_telemetry(uint8_t ch, riser_telem_t *out) {
     return true;
 }
 
+bool riser_get_quad(uint8_t ch, int16_t *k2_vset, int16_t *k2_vact) {
+    if (ch > 1 || g_ch[ch].riser_fw < 503U) return false;
+    uint8_t p[4];
+    uint32_t n = 0;
+    if (!riser_get_obj(ch, 0x1E, p, 4, &n) || n < 4U) return false;
+    if (k2_vset) *k2_vset = (int16_t)((p[0] << 8) | p[1]);
+    if (k2_vact) *k2_vact = (int16_t)((p[2] << 8) | p[3]);
+    return true;
+}
+
+bool riser_set_quad(uint8_t ch, int16_t k2_vset, int16_t k2_vact) {
+    if (ch > 1 || g_ch[ch].riser_fw < 503U) return false;
+    if (k2_vset < -500 || k2_vset > 500 || k2_vact < -500 || k2_vact > 500) return false;
+    LPC_USART_T *u = riser_uart(ch);
+    uint16_t ks = (uint16_t)k2_vset, ka = (uint16_t)k2_vact;
+    uint8_t tx[7] = { 0x86, 0x1E, (uint8_t)(ks >> 8), (uint8_t)ks, (uint8_t)(ka >> 8), (uint8_t)ka, 0 };
+    tx[6] = sum8(tx, 6);
+    uart_flush(ch);
+    Chip_UART_SendBlocking(u, tx, 7);
+    uint8_t rx[8];
+    uint32_t n = 0, expect = 0;
+    uint32_t t0 = millis();
+    while ((uint32_t)(millis() - t0) < 25U) {
+        uint8_t b;
+        if (Chip_UART_Read(u, &b, 1) == 1) {
+            if (n < sizeof(rx)) rx[n++] = b;
+            if (n == 1 && (rx[0] & 0xF0) == 0x80) expect = (uint32_t)(rx[0] & 0x0F) + 1U;
+            if (expect && n >= expect) break;
+        }
+    }
+    return (expect >= 3U && n >= expect && sum8(rx, expect - 1U) == rx[expect - 1U]);
+}
+
 bool riser_reset_factory_cal(uint8_t ch) {
     if (ch > 1 || g_ch[ch].riser_fw < 500U) return false;
     return riser_set_u16_obj(ch, 0x1C, 1U);
@@ -207,6 +240,9 @@ void riser_apply_nvm_cal(uint8_t ch) {
                 riser_set_cal(ch, k_nvm_to_riser_cal[slot], g, o);
             }
         }
+    }
+    if (g_ch[ch].riser_fw >= 503U) {
+        riser_set_quad(ch, g_nvm.cal_k2[ch][0], g_nvm.cal_k2[ch][1]);
     }
 }
 

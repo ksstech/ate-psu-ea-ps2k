@@ -609,6 +609,25 @@ static void exec_one(char *cmd) {
         g_nvm.cal_mask[s_sel_ch] |= (uint8_t)(1U << slot);
         return;
     }
+    if (ieq(cmd, "CAL:QUAD?")) {
+        int16_t ks = 0, ka = 0;
+        if (!riser_get_quad(s_sel_ch, &ks, &ka)) { err_push(-200); return; }
+        put_i32(ks); usb_cdc_puts(","); put_i32(ka); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "CAL:QUAD")) {
+        if (s_cal_locked) { err_push(-200); return; }
+        char *c1 = strchr(arg, ',');
+        if (!c1) { err_push(-100); return; }
+        *c1++ = '\0';
+        int32_t ks = 0, ka = 0;
+        if (!parse_i32_dec(arg, &ks) || !parse_i32_dec(c1, &ka)) { err_push(-100); return; }
+        if (ks < -500 || ks > 500 || ka < -500 || ka > 500) { err_push(-222); return; }
+        if (!riser_set_quad(s_sel_ch, (int16_t)ks, (int16_t)ka)) { err_push(-200); return; }
+        g_nvm.cal_k2[s_sel_ch][0] = (int16_t)ks;
+        g_nvm.cal_k2[s_sel_ch][1] = (int16_t)ka;
+        return;
+    }
     if (ieq(cmd, "CAL:SAVE")) {
         if (s_cal_locked) { err_push(-200); return; }
         if (!nvm_save()) err_push(-200);
@@ -618,6 +637,8 @@ static void exec_one(char *cmd) {
         if (s_cal_locked) { err_push(-200); return; }
         g_nvm.cal_mask[s_sel_ch] = 0;
         memset(g_nvm.cal[s_sel_ch], 0, sizeof(g_nvm.cal[s_sel_ch]));
+        g_nvm.cal_k2[s_sel_ch][0] = 0;
+        g_nvm.cal_k2[s_sel_ch][1] = 0;
         if (!riser_reset_factory_cal(s_sel_ch) || !nvm_save()) err_push(-200);
         return;
     }

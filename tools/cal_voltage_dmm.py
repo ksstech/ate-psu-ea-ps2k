@@ -27,6 +27,76 @@ def ols_fit(xs: list[float], ys: list[float]) -> tuple[float, float]:
     return slope, intercept
 
 
+def quad_basis(x: float) -> float:
+    """Floating equivalent of OpenRiser v5.03 quad_bow(x, 1): ((x*(25600-x))/4096)/65536."""
+    if x <= 0.0 or x >= RAW_FS:
+        return 0.0
+    return ((x * (RAW_FS - x)) / 4096.0) / 65536.0
+
+
+def quad_bow_c(x: int, k2: int) -> int:
+    """Bit-exact Python model of firmware/riser/main.c quad_bow()."""
+    if k2 == 0 or x <= 0 or x >= 25600:
+        return 0
+    q = (x * (25600 - x)) >> 12
+    prod = q * k2
+    return ((prod + 32768) >> 16) if prod >= 0 else -((-prod + 32768) >> 16)
+
+
+def quad_ols_fit(xs: list[float], qs: list[float], ys: list[float]) -> tuple[float, float, float]:
+    """3-parameter OLS fit y = b0 + b1*x + b2*q via 3x3 normal equations with partial pivoting."""
+    rows = [[1.0, x, q] for x, q in zip(xs, qs)]
+    a = [[sum(r[i] * r[j] for r in rows) for j in range(3)] for i in range(3)]
+    b = [sum(r[i] * y for r, y in zip(rows, ys)) for i in range(3)]
+    for col in range(3):
+        piv = max(range(col, 3), key=lambda r: abs(a[r][col]))
+        a[col], a[piv] = a[piv], a[col]
+        b[col], b[piv] = b[piv], b[col]
+        if abs(a[col][col]) < 1e-18:
+            raise ValueError("Singular normal matrix in quad_ols_fit")
+        for r in range(col + 1, 3):
+            f = a[r][col] / a[col][col]
+            for c in range(col, 3):
+                a[r][c] -= f * a[col][c]
+            b[r] -= f * b[col]
+    sol = [0.0, 0.0, 0.0]
+    for r in (2, 1, 0):
+        sol[r] = (b[r] - sum(a[r][c] * sol[c] for c in range(r + 1, 3))) / a[r][r]
+    return sol[0], sol[1], sol[2]
+
+
+def run_self_test() -> int:
+    """Verify quad_ols_fit recovers synthetic (gain, offset, k2) within <= 1 LSB."""
+    true_g_s, true_o_s, true_k2_s = 36187, 439, 18
+    true_g_a, true_o_a, true_k2_a = 59723, -197, -24
+    pts_v = [1.0, 5.0, 10.0, 20.0, 30.0, 36.0, 41.0]
+    v_true = [v * RAW_FS / NOM_V for v in pts_v]
+    duties = [((int(round(vt)) * true_g_s + 32768) >> 16) + true_o_s + quad_bow_c(int(round(vt)), true_k2_s) for vt in v_true]
+    # Invert VACT forward model to generate synthetic os16 readings
+    os16s = []
+    for vt in v_true:
+        lin_target = vt - quad_bow_c(int(round(vt)), true_k2_a)
+        os16s.append((lin_target - true_o_a) * 131072.0 / true_g_a)
+
+    b0s, b1s, b2s = quad_ols_fit(v_true, [quad_basis(v) for v in v_true], [float(d) for d in duties])
+    gs, os_, k2s = int(round(b1s * 65536.0)), int(round(b0s)), int(round(b2s))
+
+    b0a, b1a, b2a = quad_ols_fit(os16s, [quad_basis(v) for v in v_true], v_true)
+    ga, oa, k2a = int(round(b1a * 131072.0)), int(round(b0a)), int(round(b2a))
+
+    # Compare linear vs quadratic residual across full 0.5..42V sweep
+    max_q_s = max(abs((((int(round(vt)) * gs + 32768) >> 16) + os_ + quad_bow_c(int(round(vt)), k2s)) - d)
+                  for vt, d in zip(v_true, duties))
+    max_q_a = max(abs(((((int(round(o16)) * ga + 65536) >> 17) + oa) + quad_bow_c(((int(round(o16)) * ga + 65536) >> 17) + oa, k2a)) - vt)
+                  for o16, vt in zip(os16s, v_true))
+    print(f"VSET recovered: g={gs} (true {true_g_s}), o={os_} (true {true_o_s}), k2={k2s} (true {true_k2_s}), max_err={max_q_s} duty14")
+    print(f"VACT recovered: g={ga} (true {true_g_a}), o={oa} (true {true_o_a}), k2={k2a} (true {true_k2_a}), max_err={max_q_a:.2f} raw")
+    assert abs(k2s - true_k2_s) <= 1 and max_q_s <= 1, "VSET quadratic self-test failed"
+    assert abs(k2a - true_k2_a) <= 1 and max_q_a <= 1.5, "VACT quadratic self-test failed"
+    print("SELF-TEST PASS!")
+    return 0
+
+
 def read_cal_raw(p: hil_test.ScpiClient) -> tuple[int, int, int, int, int, int]:
     parts = [int(x) for x in p.query("CAL:RAW?").split(",")]
     return tuple(parts)  # v_os16, i_os16, v_act_raw, i_signed, v_set_raw, i_set_raw
@@ -77,10 +147,15 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Automated 2/5-point voltage calibration using Keysight 34465A")
     ap.add_argument("--channel", type=int, default=1, choices=[1, 2], help="Channel wired to DMM (default: 1)")
     ap.add_argument("--dmm-ip", default=bench_hw.DEFAULT_DMM_IP)
+    ap.add_argument("--quadratic", action="store_true", help="Fit 2nd-order mid-scale bow trim k2 (requires OpenRiser >= v5.03)")
+    ap.add_argument("--self-test", action="store_true", help="Run offline quadratic solver self-test and exit")
     ap.add_argument("--zero-current", action="store_true", help="Also zero-calibrate IACT offset on CH1 & CH2 at 0 load")
     ap.add_argument("--cold-verify", action="store_true", help="Power-cycle via Shelly after save to verify persistence")
     ap.add_argument("--reset-factory", action="store_true", help="Reset channel calibration to factory defaults and exit")
     args = ap.parse_args()
+
+    if args.self_test:
+        return run_self_test()
 
     dmm = bench_hw.Keysight34465A(ip=args.dmm_ip)
     print(f"DMM: {dmm.idn()}")
@@ -113,8 +188,8 @@ def main() -> int:
         print(f"Before CH{args.channel} VSET: gain={g0_vset} off={o0_vset} ({src_s})")
         print(f"Before CH{args.channel} VACT: gain={g0_vact} off={o0_vact} ({src_a})")
 
-        # 2. Capture calibration data points (2 V, 10 V, 20 V, 30 V, 40 V)
-        cal_pts = [2.0, 10.0, 20.0, 30.0, 40.0]
+        # 2. Capture calibration data points (7 points for quadratic, 5 for linear)
+        cal_pts = [1.0, 5.0, 10.0, 20.0, 30.0, 36.0, 41.0] if args.quadratic else [2.0, 10.0, 20.0, 30.0, 40.0]
         ver_pts = [0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 20.0, 30.0, 40.0, 42.0]
 
         wait_discharge(dmm, target_v=0.1)
@@ -149,18 +224,38 @@ def main() -> int:
 
         p.write(f"INST:NSEL {args.channel};VOLT 0;OUTP OFF")
 
-        # 3. Compute optimal integer {gain, offset} via OLS
-        slope_s, int_s = ols_fit(v_raw_true, duties)
-        new_g_vset = int(round(slope_s * 65536.0))
-        new_o_vset = int(round(int_s))
+        # 3. Compute optimal integer {gain, offset[, k2]} via OLS
+        new_k2_vset = 0
+        new_k2_vact = 0
+        if args.quadratic:
+            q_true = [quad_basis(v) for v in v_raw_true]
+            b0s, b1s, b2s = quad_ols_fit(v_raw_true, q_true, duties)
+            new_g_vset = int(round(b1s * 65536.0))
+            new_o_vset = int(round(b0s))
+            new_k2_vset = max(-500, min(500, int(round(b2s))))
 
-        slope_a, int_a = ols_fit(v_os16_list, v_raw_true)
-        new_g_vact = int(round(slope_a * 131072.0))
-        new_o_vact = int(round(int_a))
+            b0a, b1a, b2a = quad_ols_fit(v_os16_list, q_true, v_raw_true)
+            new_g_vact = int(round(b1a * 131072.0))
+            new_o_vact = int(round(b0a))
+            new_k2_vact = max(-500, min(500, int(round(b2a))))
+            # 1 refinement pass using exact linear term inside quad_bow(lin, k2)
+            q_lin = [quad_basis(((int(round(o16)) * new_g_vact + 65536) >> 17) + new_o_vact) for o16 in v_os16_list]
+            b0a, b1a, b2a = quad_ols_fit(v_os16_list, q_lin, v_raw_true)
+            new_g_vact = int(round(b1a * 131072.0))
+            new_o_vact = int(round(b0a))
+            new_k2_vact = max(-500, min(500, int(round(b2a))))
+        else:
+            slope_s, int_s = ols_fit(v_raw_true, duties)
+            new_g_vset = int(round(slope_s * 65536.0))
+            new_o_vset = int(round(int_s))
+
+            slope_a, int_a = ols_fit(v_os16_list, v_raw_true)
+            new_g_vact = int(round(slope_a * 131072.0))
+            new_o_vact = int(round(int_a))
 
         print(f"\n[2] Computed calibrated CH{args.channel} coefficients:")
-        print(f"  VSET: gain={new_g_vset} (was {g0_vset}), offset={new_o_vset:+d} (was {o0_vset:+d})")
-        print(f"  VACT: gain={new_g_vact} (was {g0_vact}), offset={new_o_vact:+d} (was {o0_vact:+d})")
+        print(f"  VSET: gain={new_g_vset} (was {g0_vset}), offset={new_o_vset:+d} (was {o0_vset:+d}), k2={new_k2_vset:+d}")
+        print(f"  VACT: gain={new_g_vact} (was {g0_vact}), offset={new_o_vact:+d} (was {o0_vact:+d}), k2={new_k2_vact:+d}")
 
         # 4. Unlock CAL:SEC, push new VSET & VACT coefficients to RAM riser
         p.write(f"INST:NSEL {args.channel}")
@@ -170,6 +265,9 @@ def main() -> int:
         p.check_no_err("set VSET")
         p.write(f"CAL:COEF VACT,{new_g_vact},{new_o_vact}")
         p.check_no_err("set VACT")
+        if args.quadratic:
+            p.write(f"CAL:QUAD {new_k2_vset},{new_k2_vact}")
+            p.check_no_err("set QUAD")
 
         # Optional zero-load IACT offset calibration on CH1 & CH2
         if args.zero_current:

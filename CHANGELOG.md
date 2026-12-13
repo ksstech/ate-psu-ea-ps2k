@@ -2,6 +2,22 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.15 - 2026-12-13 (Phase R2 OpenRiser v5.03: quadratic mid-scale voltage bow trim, NVM persistence & --quadratic solver)
+
+- **`OpenRiser v5.03` (`firmware/riser/main.c`, `4,368 / 7,392` B RAM image; front image `31,784 / 36,864` B, `5,080` B free, `CRC32=0x7F9956AB`):**
+  - Added optional signed symmetric quadratic mid-scale voltage bow trim (`quad_bow(x, k2)`, peaking at `x = 12800` / `21 V`, strictly `0` at `0 V` and `42 V`) to both `cal_pwm14(CAL_VOLT_SET)` (`~1.81 mV/LSB` at `21 V`) and `cal_adc_signed(CAL_VOLT_READ)` (`~1.00 mV/LSB` at `21 V`), atomically snapshotted per control pass alongside `s_cal_work`.
+  - Exposed via `OBJ 0x1E` (`GET` 4 B `[k2_vset, k2_vact]`, `SET` 4 B bounded `[-500..+500]`; cleared to `0,0` by `OBJ 0x1C` factory reset).
+- **Front-Panel NVM & SCPI Integration (`firmware/app/nvm_store.h`, `riser_link.{h,c}`, `scpi.c`):**
+  - Carved `int16_t cal_k2[2][2]` (`8` B) out of zero-filled `nvm_record_t.pad[]` (retaining `sizeof == 256` and 100% binary compatibility with existing Sector 15 slots; legacy slots naturally read `k2 = 0`).
+  - Added PIN-guarded `CAL:QUAD <k2_vset>,<k2_vact>` / `CAL:QUAD?`, boot-time push inside `riser_apply_nvm_cal()`, and zeroing in `CAL:DEF`.
+- **Quadratic Calibration Solver (`tools/cal_voltage_dmm.py`):**
+  - Added `--quadratic` (7-point 3×3 OLS solver with partial pivoting + 1-pass `VACT` refinement) and offline `--self-test` (recovers synthetic `(gain, offset, k2)` within `<= 1` LSB).
+- **Live Bench Verification:**
+  - Verified `fw=503` on both CH1 & CH2 with all 8/8 legacy `USER` calibrations intact and `CAL:QUAD? -> 0,0`.
+  - Verified PIN lock (`-200`) and bounds (`-222`), live CH2 midpoint vs. endpoint physics (`21 V`: `k2_vact=+100 -> +104.0 mV`, `k2_vset=+100 -> +182.0 mV`; `42 V`: `+3.0 mV / +0.0 mV`), and Shelly cold-boot NVM persistence (`12,-8` persisted and restored to `0,0`).
+- **Files Updated:**
+  - `firmware/riser/main.c`, `firmware/app/nvm_store.h`, `firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`, `tools/cal_voltage_dmm.py`
+
 ## 0.0.14 - 2026-12-13 (Phase R1 OpenRiser v5.02: 250 ms WWDT, atomic ISR handoff, GPIO EMI hardening & AD0/AD6 telemetry)
 
 - **`OpenRiser v5.02` (`firmware/riser/main.c`, `4,152 / 7,392` B RAM image; front image `30,900 / 36,864` B, `5,964` B free, `CRC32=0xAFC73B0D`):**

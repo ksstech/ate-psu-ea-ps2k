@@ -7,7 +7,7 @@
 const uint32_t OscRateIn = 12000000;
 const uint32_t ExtRateIn = 0;
 
-#define RISER_OPEN_FW_VER 502U   // 0x01F6 = OpenRiser v5.02 (WWDT + atomic ISR + AD0/AD6 telemetry)
+#define RISER_OPEN_FW_VER 503U   // 0x01F7 = OpenRiser v5.03 (WWDT + atomic ISR + AD0/AD6 + quadratic V trim)
 
 // Status bits (exact match with stock V4.06 0x17 frame)
 #define RSTAT_OUT_ON      (1U << 0)
@@ -29,6 +29,10 @@ static ee_cal      s_cal;
 static ee_cal      s_cal_work;    // Main-loop atomic snapshot of s_cal
 static ee_cal      s_factory_cal;
 static ee_setpoint s_sp;
+static volatile int16_t s_k2_vset = 0; // Symmetric quadratic mid-scale bow trim [-500..+500]
+static volatile int16_t s_k2_vact = 0;
+static int16_t          s_k2_vset_w = 0;
+static int16_t          s_k2_vact_w = 0;
 
 static volatile uint32_t s_ms         = 0;
 static volatile uint32_t s_last_rx_ms = 0;
@@ -112,20 +116,31 @@ static inline void riser_wdt_feed(void) {
     __enable_irq();
 }
 
-// Native 14-bit PWM calibration (matches stock V4.06 0x13A4)
+// Symmetric quadratic bow peaking at x=12800 (0 at 0 and 25600); ~1.0-1.8 mV/LSB at 21 V
+static int32_t quad_bow(uint32_t x, int16_t k2) {
+    if (k2 == 0 || x == 0 || x >= 25600U) return 0;
+    uint32_t q = (x * (25600U - x)) >> 12; // max 40,000
+    int32_t prod = (int32_t)q * (int32_t)k2;
+    return (prod >= 0) ? ((prod + 32768) >> 16) : -((-prod + 32768) >> 16);
+}
+
+// Native 14-bit PWM calibration (matches stock V4.06 0x13A4) + optional quadratic VSET trim
 static uint32_t cal_pwm14(cal_t id, uint32_t setpt) {
     if (setpt == 0) return 0;
     uint32_t scaled = (uint32_t)(((uint64_t)setpt * (uint64_t)s_cal_work.cal[id].gain + 0x8000ULL) >> 16);
     int32_t res = (int32_t)scaled + s_cal_work.cal[id].offset;
+    if (id == CAL_VOLT_SET && s_k2_vset_w != 0) res += quad_bow(setpt, s_k2_vset_w);
     if (res < 0) return 0;
     if (res > 16383) return 16383;
     return (uint32_t)res;
 }
 
-// Calibrated ADC conversion from 16-bit oversampled reading (exact scale match to stock V4.06 15-bit acc >> 16)
+// Calibrated ADC conversion from 16-bit oversampled reading + optional quadratic VACT trim
 static int32_t cal_adc_signed(cal_t id, uint16_t os16) {
     uint32_t scaled = (uint32_t)(((uint64_t)os16 * (uint64_t)s_cal_work.cal[id].gain + 0x10000ULL) >> 17);
-    return (int32_t)scaled + s_cal_work.cal[id].offset;
+    int32_t res = (int32_t)scaled + s_cal_work.cal[id].offset;
+    if (id == CAL_VOLT_READ && s_k2_vact_w != 0 && res > 0) res += quad_bow((uint32_t)res, s_k2_vact_w);
+    return res;
 }
 
 static void pwm_write_channel(LPC_TIMER_T *tmr, uint8_t mat, uint32_t duty14) {
@@ -336,6 +351,13 @@ static void handle_frame(void) {
                 resp[rlen++] = (uint8_t)(s_adc_os16[6] >> 8);
                 resp[rlen++] = (uint8_t)(s_adc_os16[6] & 0xFF);
                 break;
+            case 0x1E: { // Quadratic voltage bow trims [k2_vset (i16 BE), k2_vact (i16 BE)]
+                uint16_t ks = (uint16_t)s_k2_vset;
+                uint16_t ka = (uint16_t)s_k2_vact;
+                resp[rlen++] = (uint8_t)(ks >> 8); resp[rlen++] = (uint8_t)(ks & 0xFF);
+                resp[rlen++] = (uint8_t)(ka >> 8); resp[rlen++] = (uint8_t)(ka & 0xFF);
+                break;
+            }
             default:
                 resp[rlen++] = 0; resp[rlen++] = 0;
                 break;
@@ -351,9 +373,19 @@ static void handle_frame(void) {
                 s_pwm_reconf = true;
             } else if (obj == 0x1C && val == 1U) {
                 s_cal = s_factory_cal;
+                s_k2_vset = 0;
+                s_k2_vact = 0;
             }
             resp[rlen++] = (uint8_t)(val >> 8);
             resp[rlen++] = (uint8_t)(val & 0xFF);
+        } else if (len == 6U && obj == 0x1EU) { // SET 4-byte quadratic bow trims
+            int16_t ks = (int16_t)((s_rxbuf[2] << 8) | s_rxbuf[3]);
+            int16_t ka = (int16_t)((s_rxbuf[4] << 8) | s_rxbuf[5]);
+            if (ks >= -500 && ks <= 500 && ka >= -500 && ka <= 500) {
+                s_k2_vset = ks;
+                s_k2_vact = ka;
+            }
+            resp[rlen++] = 0;
         } else if (len == 10U && obj >= 0x0CU && obj <= 0x13U) { // SET 8-byte RAM cal
             uint8_t idx = (uint8_t)(obj - 0x0CU);
             uint32_t g = ((uint32_t)s_rxbuf[2] << 24) | ((uint32_t)s_rxbuf[3] << 16) |
@@ -580,7 +612,9 @@ int main(void) {
 
         // Atomic calibration table snapshot for coherent ADC + PWM math
         __disable_irq();
-        s_cal_work = s_cal;
+        s_cal_work  = s_cal;
+        s_k2_vset_w = s_k2_vset;
+        s_k2_vact_w = s_k2_vact;
         __enable_irq();
 
         // Scan all 5 ADC channels with 32x oversampling @ 1.0 MHz + median + shift-3 IIR
