@@ -1,6 +1,7 @@
 #include "scpi.h"
 #include "app_board.h"
 #include "display.h"
+#include "keypad.h"
 #include "nvm_store.h"
 #include "riser_link.h"
 #include "updater_abi.h"
@@ -9,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR "0.4.0-s3.4"
+#define FW_VERSION_STR "0.4.1-ate"
 #define FWUP_TOKEN     "A55A1234"
 #define CAL_SEC_PIN    "2342"
 
@@ -151,6 +152,31 @@ static void put_milli(uint32_t milli) {
         '\0'
     };
     usb_cdc_puts(f);
+}
+
+static void emit_meas_stat_ch(uint8_t ch, bool full_stat) {
+    const psu_ch_t *c = &g_ch[ch];
+    uint8_t st = c->status;
+    put_milli(psu_raw_to_mv(c->v_act_raw)); usb_cdc_puts(",");
+    put_milli(psu_raw_to_ma(c->i_act_raw)); usb_cdc_puts(",");
+    usb_cdc_puts((st & RSTAT_OUT_ON) ? "1," : "0,");
+    usb_cdc_puts((st & RSTAT_CC) ? "CC," : "CV,");
+    usb_cdc_puts(g_tracking ? "1" : "0");
+    if (full_stat) {
+        usb_cdc_puts((st & RSTAT_OVP) ? ",1" : ",0");
+        usb_cdc_puts((st & RSTAT_OCP) ? ",1" : ",0");
+        usb_cdc_puts((st & RSTAT_OPP) ? ",1" : ",0");
+        usb_cdc_puts((st & RSTAT_OT)  ? ",1" : ",0");
+        usb_cdc_puts(g_remote ? ",1" : ",0");
+    }
+}
+
+static void emit_setp_ch(uint8_t ch) {
+    const psu_ch_t *c = &g_ch[ch];
+    put_milli(psu_raw_to_mv(c->v_set_raw)); usb_cdc_puts(",");
+    put_milli(psu_raw_to_ma(c->i_set_raw)); usb_cdc_puts(",");
+    usb_cdc_puts((c->status & RSTAT_OUT_ON) ? "1," : "0,");
+    usb_cdc_puts(g_tracking ? "1" : "0");
 }
 
 static void emit_ch_state(uint8_t ch) {
@@ -425,7 +451,54 @@ static void exec_one(char *cmd) {
         return;
     }
 
+    if (ieq(cmd, "APPL?") || ieq(cmd, "APPLY?")) {
+        put_milli(psu_raw_to_mv(g_ch[s_sel_ch].v_set_raw)); usb_cdc_puts(",");
+        put_milli(psu_raw_to_ma(g_ch[s_sel_ch].i_set_raw)); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "APPL") || ieq(cmd, "APPLY")) {
+        char *comma = strchr(arg, ',');
+        if (comma) *comma++ = '\0';
+        int32_t mv = 0, ma = -1;
+        if (!parse_milli(arg, &mv)) { err_push(-100); return; }
+        if (mv < 0 || (uint32_t)mv > g_psu_id.nom_mv) { err_push(-222); return; }
+        if (comma) {
+            if (!parse_milli(comma, &ma)) { err_push(-100); return; }
+            if (ma < 0 || (uint32_t)ma > g_psu_id.nom_ma) { err_push(-222); return; }
+        }
+        g_remote = true;
+        psu_set_v_raw(s_sel_ch, psu_mv_to_raw((uint32_t)mv, PSU_RAW_MAX_SET));
+        if (ma >= 0) psu_set_i_raw(s_sel_ch, psu_ma_to_raw((uint32_t)ma, PSU_RAW_MAX_SET));
+        return;
+    }
+
     // --- Measurements & Questionable Status ---
+    if (ieq(cmd, "MEAS:ALL?") || ieq(cmd, "MEASURE:ALL?")) {
+        emit_meas_stat_ch(s_sel_ch, false);
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "MEAS:STAT:BOTH?")) {
+        emit_meas_stat_ch(0, true);
+        usb_cdc_puts("|");
+        emit_meas_stat_ch(1, true);
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "SETP:BOTH?")) {
+        emit_setp_ch(0);
+        usb_cdc_puts("|");
+        emit_setp_ch(1);
+        usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "PROT:BOTH?")) {
+        put_milli(psu_raw_to_mv(g_ch[0].ovp_raw)); usb_cdc_puts(",");
+        put_milli(psu_raw_to_ma(g_ch[0].ocp_raw)); usb_cdc_puts("|");
+        put_milli(psu_raw_to_mv(g_ch[1].ovp_raw)); usb_cdc_puts(",");
+        put_milli(psu_raw_to_ma(g_ch[1].ocp_raw)); usb_cdc_puts("\r\n");
+        return;
+    }
     if (ieq(cmd, "MEAS:VOLT?") || ieq(cmd, "MEAS:VOLT:DC?") || ieq(cmd, "MEASURE:VOLTAGE?")) {
         put_milli(psu_raw_to_mv(g_ch[s_sel_ch].v_act_raw));
         usb_cdc_puts("\r\n");
@@ -555,6 +628,18 @@ static void exec_one(char *cmd) {
         display_get_snapshot(1, txt, &fl);
         usb_cdc_puts("LCD2: \""); usb_cdc_puts(txt); usb_cdc_puts("\" fl=0x"); usb_cdc_put_hex16(fl); usb_cdc_puts("\r\n");
         usb_cdc_puts("OK\r\n");
+        return;
+    }
+    if (ieq(cmd, "DIAG:KEYS?")) {
+        usb_cdc_puts("KEYS: p0=0x"); usb_cdc_put_hex32(LPC_GPIO[0].PIN);
+        usb_cdc_puts(" p2=0x");      usb_cdc_put_hex32(LPC_GPIO[2].PIN);
+        usb_cdc_puts(" held=0x");    usb_cdc_put_hex16(keypad_held_mask());
+        usb_cdc_puts(" ab=");
+        for (int i = 0; i < 4; i++) {
+            if (i) usb_cdc_puts(",");
+            usb_cdc_put_u32(keypad_get_enc_ab((enc_id_t)i));
+        }
+        usb_cdc_puts("\r\nOK\r\n");
         return;
     }
     if (ieq(cmd, "DIAG:RISER?")) {

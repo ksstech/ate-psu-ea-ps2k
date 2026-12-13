@@ -2,6 +2,27 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.12 - 2026-12-13 (0.4.1-ate fast ATE SCPI queries, physical HMI fixes & full CH1/CH2 current calibration)
+
+- **Firmware `0.4.1-ate` (`30,528 / 36,864` B, `6,336` B free, zero warnings):**
+  - Added single-round-trip ATE SCPI commands matching `ate-pdu-ext6ch` / `eez-ea-ps2k` wire format (`firmware/app/scpi.c`): `APPL`/`APPL?`, `MEAS:ALL?`, `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?`, and `DIAG:KEYS?`.
+  - Fixed rotary encoder direction-reversal bug found during physical front-panel testing (`firmware/app/keypad.{h,c}`): replaced bit-2 parity decoder with a bounce-immune 16-entry Gray-code quadrature table (`k_qtab[16]`), drain loop in `EINT3_IRQHandler`, and gentler 2-click velocity acceleration (`2x`/`5x`).
+  - Refined front-panel HMI (`firmware/app/main.c`): separated permanent `PRESET`-button latch from 10 s temporary knob preview, and synced `PRESET` preview across both LCDs when adjusting setpoints in Tracking mode.
+- **Physical Front-Panel Qualification (`tools/test_front_panel.py`):**
+  - Built structured phased HMI qualification tool coordinating physical knob/button actions with live SCPI verification and user visual confirmation.
+  - Verified all 4 rotary encoders (exact `1:1` CW/CCW detents on CH1 & CH2), all 9 buttons (`PRESET`, `V-FINE`, `I-FINE`, `ON/OFF`, `TRACKING`), and `SYST:RWL` remote lockout on physical hardware.
+- **Full Loaded Current Calibration, CC Mode & Hardware OCP Verification (`tools/cal_current_dmm.py`):**
+  - Calibrated `ISET` and `IACT` across `0.10..5.00 A` on both CH1 and CH2 using Keysight `34465A` `10A` DCI (`2.0 V` compliance), verified across `20 mA..5.000 A` in live CC mode, tested live `0.200 A` hardware OCP trip & alarm clear, and verified persistence across Shelly cold power-cycles:
+    - **CH1:** `ISET 36446,+443 -> 36762,+427` (`Max |Set Err| = 2.34 mA` / `0.039%` FS), `IACT 60205,-897 -> 59644,-855` (`Max |Meas Err| = 3.34 mA` / `0.056%` FS); OCP tripped cleanly (`0.11 mA`).
+    - **CH2:** `ISET 33551,+514 -> 33815,+482` (`Max |Set Err| = 2.85 mA` / `0.047%` FS), `IACT 65357,-1089 -> 64802,-1016` (`Max |Meas Err| = 3.03 mA` / `0.050%` FS; `20 mA` zero-clamping eliminated); OCP tripped cleanly (`0.92 mA`).
+    - All **8/8** calibration slots (`CH1` & `CH2` `VSET`/`ISET`/`VACT`/`IACT`) persisted in Sector 15 NVM (`slot=9 seq=10 crc=0xBCD6763F`).
+- **RPi5 SCPI Drop-In Driver (`tools/psu_scpi_driver.py`):**
+  - Added `EaPs2k`-compatible native SCPI adapter for `eez-ea-ps2k/psu_ps2k_bridge.py` (`ate-pdu-ext6ch` LAN cutover) and live-verified all methods against `0.4.1-ate` + Keysight `34465A`.
+- **Files Added / Updated:**
+  - `firmware/app/keypad.{h,c}`, `firmware/app/main.c`, `firmware/app/scpi.c`
+  - `tools/test_front_panel.py`, `tools/cal_current_dmm.py`, `tools/psu_scpi_driver.py`
+  - `docs/stage3-bench-verification.md`
+
 ## 0.0.11 - 2026-12-12 (Stage 3.4 guarded user calibration, automated Keysight 34465A calibration & full HIL verification)
 
 - **Guarded Per-Channel Calibration Engine (`0.4.0-s3.4`, `29,216 / 36,864` B, `7,648` B free, zero warnings):**

@@ -1,7 +1,7 @@
 # Stage 3 Implementation & Live Bench Verification Report
 
 **Target Unit:** EA Elektro-Automatik `PS 2342-06B` (Art. `39200120`, S/N `2818700657`, Dual `0–42 V / 6 A / 100 W`)  
-**Firmware Version:** `EA-Open,PS 2342-06B,2818700657,0.4.0-s3.4` (Front `LPC1752`) + `OpenRiser v5.01` (`fw=501`, RAM-booted on both `LPC1315` risers)  
+**Firmware Version:** `EA-Open,PS 2342-06B,2818700657,0.4.1-ate` (Front `LPC1752`) + `OpenRiser v5.01` (`fw=501`, RAM-booted on both `LPC1315` risers)  
 **Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`, wired to `OUT1`) and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
 
 ---
@@ -13,7 +13,7 @@ All three MCUs remain 100% reversible to stock (`V3.02` + `V4.06`): factory boot
 | MCU / Region | Address | Size | Used | Free | Role |
 |---|---|---:|---:|---:|---|
 | Front `LPC1752` Bootloader (S0–S1) | `0x0000..0x1FFF` | `8,192` B | `7,776` B | — | **Stock `PS2000T` USB MSC (untouched, read-only)** |
-| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`29,216` B** | **`7,648` B** | Bare-metal SCPI-99 app + embedded `riser_open.bin` |
+| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`30,528` B** | **`6,336` B** | Bare-metal SCPI-99 + ATE fast queries + embedded `riser_open.bin` |
 | Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | `9,764` B | `2,524` B | Hands-free USB CDC IAP updater (`UPD1` magic, S2–S10 only) |
 | Front `LPC1752` Factory Cal (S14) | `0xE000..0xEFFF` | `4,096` B | `288` B | — | **Stock `FLASH_CAL` (untouched, read-only)** |
 | Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 user settings (`*SAV`/`*RCL`) + `CAL` overlays |
@@ -85,9 +85,28 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 | `42.000 V` | `-221.31 mV` | `+324.31 mV` | `42.017230 V` | **`+17.23 mV`** | **`-1.23 mV`** |
 | **Max \|Err\|** | **`221.31 mV`** | **`324.31 mV`** | — | **`21.85 mV` (`0.052%` FS, 10× better)** | **`10.40 mV` (`0.025%` FS, 31× better)** |
 
-### 3.3 Low-Current Zero-Clamping Fix (`CH1` & `CH2`)
-- **CH1 `IACT`:** `offset -897 -> -858` (`gain = 60205` preserved); unloaded signed readback improved from **`-38` counts (`-8.9 mA`) -> `0` counts (`0.00 mA`)**.
-- **CH2 `IACT`:** `offset -1089 -> -1021` (`gain = 65357` preserved); unloaded signed readback improved from **`-70` counts (`-16.4 mA`, which caused `22.4 mA` loads to clamp to `0.000 A`) -> `0` counts (`0.00 mA`)**.
+### 3.3 Current Setpoint, Readback, CC Mode & OCP (`CH1` & `CH2`, `20 mA .. 5.000 A`)
+5-point ordinary least-squares calibration (`0.10, 0.50, 1.50, 3.00, 5.00 A`, `2.0 V` compliance) via `tools/cal_current_dmm.py --terminal 10A --test-ocp --cold-verify`:
+- **`CH1 ISET`:** `36446,+443` → **`36762,+427`** (`Max |Set Err| = 2.34 mA` / `0.039%` FS, down from `35.0 mA`)
+- **`CH1 IACT`:** `60205,-897` → **`59644,-855`** (`Max |Meas Err| = 3.34 mA` / `0.056%` FS)
+- **`CH2 ISET`:** `33551,+514` → **`33815,+482`** (`Max |Set Err| = 2.85 mA` / `0.047%` FS, down from `23.6 mA`)
+- **`CH2 IACT`:** `65357,-1089` → **`64802,-1016`** (`Max |Meas Err| = 3.03 mA` / `0.050%` FS; eliminates `22.4 mA -> 0.000 A` zero-clamping)
+- **Live Hardware OCP (`0.200 A`):** Verified on **both** CH1 (`STAT:QUES=0x020`, `0.11 mA`) and CH2 (`STAT:QUES=0x020`, `0.92 mA`) with clean `OUTP:PROT:CLE` recovery.
+- **All 8/8 Calibration Slots Persisted:** Sector 15 NVM (`slot=9 seq=10 crc=0xBCD6763F`) verified across Shelly cold power-cycle.
+
+| Set A | CH1 DMM A | CH1 PSU A | CH1 Set/Meas Err | CH2 DMM A | CH2 PSU A | CH2 Set/Meas Err | Mode |
+|---:|---:|---:|---|---:|---:|---|---|
+| `0.020 A` | `0.01859 A` | `0.021 A` | `-1.41 / +2.41 mA` | `0.01715 A` | `0.020 A` | `-2.85 / +2.85 mA` | `CC` |
+| `0.050 A` | `0.04871 A` | `0.049 A` | `-1.29 / +0.29 mA` | `0.04801 A` | `0.050 A` | `-1.99 / +1.99 mA` | `CC` |
+| `0.100 A` | `0.10005 A` | `0.101 A` | `+0.05 / +0.95 mA` | `0.09855 A` | `0.101 A` | `-1.45 / +2.45 mA` | `CC` |
+| `0.500 A` | `0.49900 A` | `0.500 A` | `-1.00 / +1.00 mA` | `0.49897 A` | `0.502 A` | `-1.03 / +3.03 mA` | `CC` |
+| `1.000 A` | `0.99892 A` | `1.000 A` | `-1.08 / +1.08 mA` | `0.99808 A` | `1.001 A` | `-1.92 / +2.92 mA` | `CC` |
+| `2.000 A` | `1.99766 A` | `2.001 A` | `-2.34 / +3.34 mA` | `1.99770 A` | `1.999 A` | `-2.30 / +1.30 mA` | `CC` |
+| `3.500 A` | `3.49817 A` | `3.500 A` | `-1.83 / +1.83 mA` | `3.49819 A` | `3.498 A` | `-1.81 / -0.19 mA` | `CC` |
+| `5.000 A` | `5.00045 A` | `5.000 A` | **`+0.45 / -0.45 mA`** | `5.00019 A` | `5.001 A` | **`+0.19 / +0.81 mA`** | `CC` |
+
+### 3.4 Physical Front-Panel HMI Qualification (`tools/test_front_panel.py`)
+- Verified all 4 rotary encoders (16-entry Gray-code quadrature table: exact `1:1` CW/CCW detents, gentle 2-click velocity acceleration), all 9 buttons (`PRESET` latch/unlatch, `V-FINE`, `I-FINE`, `ON/OFF` live output, `TRACKING` LED + dual-LCD sync), and `SYST:RWL` remote lockout on physical hardware.
 
 ---
 
@@ -96,8 +115,8 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 - **IEEE 488.2:** `*IDN?`, `*RST`, `*CLS`, `*ESR?`, `*STB?`, `*OPC`, `*OPC?`, `*SAV 0`, `*RCL 0`
 - **System:** `SYST:ERR?`, `SYST:VERS?`, `SYST:REM`, `SYST:LOC`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `SYST:REBOOT`, `SYST:FWUP:ENTER A55A1234`
 - **Channel & Output:** `INST:NSEL <1|2>`, `INST:NSEL?`, `INST:SEL <OUT1|OUT2>`, `OUTP <ON|OFF|1|0>`, `OUTP?`, `OUTP:TRAC <ON|OFF>`, `OUTP:TRAC?`, `OUTP:PROT:CLE`
-- **Setpoints & Protections:** `VOLT <V>`, `VOLT?`, `CURR <A>`, `CURR?`, `VOLT:PROT <V>`, `VOLT:PROT?`, `CURR:PROT <A>`, `CURR:PROT?`
-- **Measurements & Status:** `MEAS:VOLT?`, `MEAS:CURR?`, `MEAS:POW?`, `STAT:QUES:COND?`
+- **Setpoints & Protections:** `VOLT <V>`, `VOLT?`, `CURR <A>`, `CURR?`, `APPL <V>[,<A>]`, `APPL?`, `VOLT:PROT <V>`, `VOLT:PROT?`, `CURR:PROT <A>`, `CURR:PROT?`
+- **Measurements & Fast ATE Snapshots:** `MEAS:VOLT?`, `MEAS:CURR?`, `MEAS:POW?`, `MEAS:ALL?`, `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?`, `STAT:QUES:COND?`
 - **Guarded Calibration (`PIN = 2342`):**
   - `CAL:SEC:STAT?` / `CAL:SEC:STAT OFF,2342` / `CAL:SEC:STAT ON`
   - `CAL:RAW?` -> `v_os16,i_os16,v_act_raw,i_signed_raw,v_set_raw,i_set_raw`
@@ -105,10 +124,11 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
   - `CAL:COEF <VSET|ISET|VACT|IACT>,<gain>,<offset>`
   - `CAL:SAVE` (persists to wear-leveled Sector 15 NVM)
   - `CAL:DEF` (resets selected channel to factory EEPROM coefficients and saves)
-- **Diagnostics:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:RISER?`, `DIAG:RISER:PWM <10|12|13|14>`
+- **Diagnostics:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?`, `DIAG:RISER:PWM <10|12|13|14>`
 
 ---
 
-## 5. Next Optional Bench Steps (When Ready)
-1. **Loaded Current Calibration (`ISET`/`IACT` gain):** When an electronic load or precision shunt is connected in series with the `34465A`, `CAL:COEF ISET,...` and `CAL:COEF IACT,...` can trim full-scale current gain in the exact same way.
-2. **Optional Permanent Riser Flash:** Not required (RAM-boot adds `< 0.9 s` at power-on and keeps stock `V4.06` untouched in riser Flash as an instant fallback).
+## 5. ATE / RPi5 Bridge Cutover & Optional Enhancements
+1. **Direct USB SCPI:** Connect any SCPI client directly to `COM17` (Windows) or `/dev/ate-psu-ps2k` (Linux) — no bridge required.
+2. **RPi5 TCP Bridge (`192.168.1.6:5025`) for `ate-pdu-ext6ch`:** Copy `tools/psu_scpi_driver.py` into `eez-ea-ps2k` and swap `from psu_ps2k_driver import EaPs2k` → `from psu_scpi_driver import EaPs2kScpi as EaPs2k` in `psu_ps2k_bridge.py` to keep `ate-pdu-ext6ch` working over Wi-Fi/TCP with zero ESP32 changes (live-verified via `python tools/psu_scpi_driver.py --self-test-live`).
+3. **Optional Future Enhancements (`6,336` B Front Flash Free):** Second-order quadratic bow trim (for `< 3 mV` voltage linearity across `0.5–42 V`), front-panel OVP/OCP edit menu, or optional `SYST:PON:REC` auto-recall on boot.

@@ -1,7 +1,10 @@
 #include "keypad.h"
 #include "app_board.h"
 
-static volatile int8_t   s_enc_state[4];
+static volatile uint8_t  s_enc_ab[4];
+static volatile int8_t   s_enc_acc[4];
+static volatile int8_t   s_enc_last_dir[4];
+static volatile uint8_t  s_enc_fast_cnt[4];
 static volatile int32_t  s_enc_delta[4];
 static volatile uint32_t s_enc_last_ms[4];
 
@@ -9,40 +12,69 @@ static uint16_t          s_key_stable  = 0;
 static uint16_t          s_key_pressed = 0;
 static uint8_t           s_key_cnt[9];
 
-static void quad_step(uint8_t id, uint32_t ab) {
-    int32_t old = s_enc_state[id];
-    ab &= 3U;
-    uint32_t tmp = ((uint32_t)old ^ ab) & 7U;
-    if (tmp != 0b010 && tmp != 0b101 && tmp != 0b001 && tmp != 0b110) return;
+// Standard 16-entry Gray-code quadrature table: index = (prev_ab << 2) | cur_ab
+// CW: 00->10->11->01->00 (+1); CCW: 00->01->11->10->00 (-1); bounce cancels to 0
+static const int8_t k_qtab[16] = {
+     0, -1, +1,  0,
+    +1,  0,  0, -1,
+    -1,  0,  0, +1,
+     0, +1, -1,  0,
+};
 
-    old = (old & ~3) | (int32_t)ab;
-    old += (tmp == 0b010 || tmp == 0b101) ? 4 : -4;
-    if (old <= -12 || old >= 12) {
-        int32_t dir = (old < 0) ? -1 : 1;
+static inline uint8_t read_ab(uint32_t g, uint8_t bit_a, uint8_t bit_b) {
+    uint8_t a = !(g & BV(bit_a));
+    uint8_t b = !(g & BV(bit_b));
+    return (uint8_t)((a << 1) | b);
+}
+
+static void quad_step(uint8_t id, uint8_t ab) {
+    uint8_t prev = s_enc_ab[id] & 3U;
+    if (ab == prev) return;
+    s_enc_ab[id] = ab;
+
+    int8_t step = k_qtab[(prev << 2) | ab];
+    if (step == 0) return;
+
+    int8_t acc = (int8_t)(s_enc_acc[id] + step);
+    if (acc >= 4 || acc <= -4) {
+        int8_t dir = (acc > 0) ? 1 : -1;
         uint32_t now = millis();
         uint32_t dt = now - s_enc_last_ms[id];
-        s_enc_last_ms[id] = now;
-        // Smooth velocity acceleration: <25ms = 10x, <60ms = 4x, else 1x
-        int32_t mult = (dt < 25U) ? 10 : (dt < 60U) ? 4 : 1;
-        s_enc_delta[id] += dir * mult;
-        old = (int32_t)ab;
+        int32_t mult = 1;
+        // Require 2 consecutive fast clicks in same direction before accelerating
+        if (dir == s_enc_last_dir[id] && dt >= 8U && dt < 55U) {
+            if (s_enc_fast_cnt[id] < 10) s_enc_fast_cnt[id]++;
+            if (s_enc_fast_cnt[id] >= 2) {
+                mult = (dt < 25U) ? 5 : 2;
+            }
+        } else {
+            s_enc_fast_cnt[id] = 0;
+        }
+        s_enc_last_ms[id]  = now;
+        s_enc_last_dir[id] = dir;
+        s_enc_delta[id]   += (int32_t)dir * mult;
+        acc = 0;
     }
-    s_enc_state[id] = (int8_t)old;
+    s_enc_acc[id] = acc;
 }
 
 void EINT3_IRQHandler(void) {
-    uint32_t p0_stat = LPC_GPIOINT->IO0.STATF | LPC_GPIOINT->IO0.STATR;
-    if (p0_stat) LPC_GPIOINT->IO0.CLR = p0_stat;
-    uint32_t p2_stat = LPC_GPIOINT->IO2.STATF | LPC_GPIOINT->IO2.STATR;
-    if (p2_stat) LPC_GPIOINT->IO2.CLR = p2_stat;
+    for (int guard = 0; guard < 8; guard++) {
+        uint32_t p0_stat = LPC_GPIOINT->IO0.STATF | LPC_GPIOINT->IO0.STATR;
+        if (p0_stat) LPC_GPIOINT->IO0.CLR = p0_stat;
+        uint32_t p2_stat = LPC_GPIOINT->IO2.STATF | LPC_GPIOINT->IO2.STATR;
+        if (p2_stat) LPC_GPIOINT->IO2.CLR = p2_stat;
 
-    uint32_t g0 = LPC_GPIO[0].PIN;
-    uint32_t g2 = LPC_GPIO[2].PIN;
+        uint32_t g0 = LPC_GPIO[0].PIN;
+        uint32_t g2 = LPC_GPIO[2].PIN;
 
-    quad_step(ENC_CH1_V, (!(g0 & BV(ENC_B_CH1_VOLT_BIT))) | ((!(g0 & BV(ENC_A_CH1_VOLT_BIT))) << 1));
-    quad_step(ENC_CH1_I, (!(g0 & BV(ENC_B_CH1_CURR_BIT))) | ((!(g0 & BV(ENC_A_CH1_CURR_BIT))) << 1));
-    quad_step(ENC_CH2_V, (!(g2 & BV(ENC_B_CH2_VOLT_BIT))) | ((!(g2 & BV(ENC_A_CH2_VOLT_BIT))) << 1));
-    quad_step(ENC_CH2_I, (!(g2 & BV(ENC_B_CH2_CURR_BIT))) | ((!(g2 & BV(ENC_A_CH2_CURR_BIT))) << 1));
+        quad_step(ENC_CH1_V, read_ab(g0, ENC_A_CH1_VOLT_BIT, ENC_B_CH1_VOLT_BIT));
+        quad_step(ENC_CH1_I, read_ab(g0, ENC_A_CH1_CURR_BIT, ENC_B_CH1_CURR_BIT));
+        quad_step(ENC_CH2_V, read_ab(g2, ENC_A_CH2_VOLT_BIT, ENC_B_CH2_VOLT_BIT));
+        quad_step(ENC_CH2_I, read_ab(g2, ENC_A_CH2_CURR_BIT, ENC_B_CH2_CURR_BIT));
+
+        if (!p0_stat && !p2_stat) break;
+    }
 }
 
 static uint16_t read_raw_keys(void) {
@@ -103,13 +135,23 @@ int32_t keypad_take_enc_delta(enc_id_t enc) {
     return d;
 }
 
+uint8_t keypad_get_enc_ab(enc_id_t enc) {
+    return (enc < 4) ? (s_enc_ab[enc] & 3U) : 0;
+}
+
 void keypad_init(void) {
     uint32_t g0 = LPC_GPIO[0].PIN;
     uint32_t g2 = LPC_GPIO[2].PIN;
-    s_enc_state[ENC_CH1_V] = (int8_t)((!(g0 & BV(ENC_B_CH1_VOLT_BIT))) | ((!(g0 & BV(ENC_A_CH1_VOLT_BIT))) << 1));
-    s_enc_state[ENC_CH1_I] = (int8_t)((!(g0 & BV(ENC_B_CH1_CURR_BIT))) | ((!(g0 & BV(ENC_A_CH1_CURR_BIT))) << 1));
-    s_enc_state[ENC_CH2_V] = (int8_t)((!(g2 & BV(ENC_B_CH2_VOLT_BIT))) | ((!(g2 & BV(ENC_A_CH2_VOLT_BIT))) << 1));
-    s_enc_state[ENC_CH2_I] = (int8_t)((!(g2 & BV(ENC_B_CH2_CURR_BIT))) | ((!(g2 & BV(ENC_A_CH2_CURR_BIT))) << 1));
+    s_enc_ab[ENC_CH1_V] = read_ab(g0, ENC_A_CH1_VOLT_BIT, ENC_B_CH1_VOLT_BIT);
+    s_enc_ab[ENC_CH1_I] = read_ab(g0, ENC_A_CH1_CURR_BIT, ENC_B_CH1_CURR_BIT);
+    s_enc_ab[ENC_CH2_V] = read_ab(g2, ENC_A_CH2_VOLT_BIT, ENC_B_CH2_VOLT_BIT);
+    s_enc_ab[ENC_CH2_I] = read_ab(g2, ENC_A_CH2_CURR_BIT, ENC_B_CH2_CURR_BIT);
+    for (int i = 0; i < 4; i++) {
+        s_enc_acc[i] = 0;
+        s_enc_last_dir[i] = 0;
+        s_enc_fast_cnt[i] = 0;
+        s_enc_delta[i] = 0;
+    }
     s_key_stable = read_raw_keys();
 
     uint32_t p0_enc = BV(ENC_A_CH1_VOLT_BIT) | BV(ENC_B_CH1_VOLT_BIT) |

@@ -9,10 +9,11 @@
 #include "usb_cdc.h"
 #include "updater_abi.h"
 
-static bool     s_preset_mode[2] = { false, false };
-static bool     s_v_fine[2]      = { false, false };
-static bool     s_i_fine[2]      = { false, false };
-static uint32_t s_preset_ms[2]   = { 0, 0 };
+static bool     s_preset_latched[2] = { false, false }; // Latched by PRESET key (no timeout)
+static bool     s_preset_temp[2]    = { false, false }; // Temporary 10 s preview on knob turn
+static bool     s_v_fine[2]         = { false, false };
+static bool     s_i_fine[2]         = { false, false };
+static uint32_t s_preset_ms[2]      = { 0, 0 };
 static char     s_cmd_line[200];
 
 static void refresh_display(uint8_t ch) {
@@ -33,12 +34,13 @@ static void refresh_display(uint8_t ch) {
     if (c->status & RSTAT_OT)  flags |= DISP_FLAG_OT;
     if (g_remote)              flags |= DISP_FLAG_REMOTE;
     if (g_rwl)                 flags |= DISP_FLAG_LOCK;
-    if (s_preset_mode[ch])     flags |= DISP_FLAG_PRESET;
+    bool show_preset = s_preset_latched[ch] || s_preset_temp[ch];
+    if (show_preset)           flags |= DISP_FLAG_PRESET;
     if (s_v_fine[ch])          flags |= DISP_FLAG_VFINE;
     if (s_i_fine[ch])          flags |= DISP_FLAG_IFINE;
 
-    uint16_t v_raw = s_preset_mode[ch] ? c->v_set_raw : c->v_act_raw;
-    uint16_t i_raw = s_preset_mode[ch] ? c->i_set_raw : c->i_act_raw;
+    uint16_t v_raw = show_preset ? c->v_set_raw : c->v_act_raw;
+    uint16_t i_raw = show_preset ? c->i_set_raw : c->i_act_raw;
     uint32_t v_cv  = (psu_raw_to_mv(v_raw) + 5U) / 10U;
     uint32_t i_ma  = psu_raw_to_ma(i_raw);
     display_show_vi(ch, v_cv, i_ma, flags);
@@ -55,7 +57,14 @@ static void handle_local_ui(void) {
         g_remote = false;
     }
 
-    if (pressed & KEY_TRACKING) psu_set_tracking(!g_tracking);
+    if (pressed & KEY_TRACKING) {
+        psu_set_tracking(!g_tracking);
+        if (g_tracking) {
+            uint32_t now = millis();
+            s_preset_temp[0] = s_preset_temp[1] = true;
+            s_preset_ms[0]   = s_preset_ms[1]   = now;
+        }
+    }
 
     for (uint8_t ch = 0; ch < 2; ch++) {
         uint16_t k_preset = (ch == 0) ? KEY_CH1_PRESET : KEY_CH2_PRESET;
@@ -64,8 +73,12 @@ static void handle_local_ui(void) {
         uint16_t k_ipush  = (ch == 0) ? KEY_CH1_IPUSH  : KEY_CH2_IPUSH;
 
         if (pressed & k_preset) {
-            s_preset_mode[ch] = !s_preset_mode[ch];
-            s_preset_ms[ch] = millis();
+            if (s_preset_latched[ch] || s_preset_temp[ch]) {
+                s_preset_latched[ch] = false;
+                s_preset_temp[ch]    = false;
+            } else {
+                s_preset_latched[ch] = true;
+            }
         }
         if (pressed & k_onoff) {
             if (g_ch[ch].status & RSTAT_ALARM_MASK) psu_ack_alarms(ch);
@@ -81,8 +94,12 @@ static void handle_local_ui(void) {
             if (mv < 0) mv = 0;
             if ((uint32_t)mv > g_psu_id.nom_mv) mv = (int32_t)g_psu_id.nom_mv;
             psu_set_v_raw(ch, psu_mv_to_raw((uint32_t)mv, PSU_RAW_MAX_SET));
-            s_preset_mode[ch] = true;
-            s_preset_ms[ch] = millis();
+            s_preset_temp[ch] = true;
+            s_preset_ms[ch]   = millis();
+            if (g_tracking) {
+                s_preset_temp[ch ^ 1U] = true;
+                s_preset_ms[ch ^ 1U]   = s_preset_ms[ch];
+            }
         }
 
         int32_t di = keypad_take_enc_delta(ch == 0 ? ENC_CH1_I : ENC_CH2_I);
@@ -92,12 +109,16 @@ static void handle_local_ui(void) {
             if (ma < 0) ma = 0;
             if ((uint32_t)ma > g_psu_id.nom_ma) ma = (int32_t)g_psu_id.nom_ma;
             psu_set_i_raw(ch, psu_ma_to_raw((uint32_t)ma, PSU_RAW_MAX_SET));
-            s_preset_mode[ch] = true;
-            s_preset_ms[ch] = millis();
+            s_preset_temp[ch] = true;
+            s_preset_ms[ch]   = millis();
+            if (g_tracking) {
+                s_preset_temp[ch ^ 1U] = true;
+                s_preset_ms[ch ^ 1U]   = s_preset_ms[ch];
+            }
         }
 
-        if (s_preset_mode[ch] && (uint32_t)(millis() - s_preset_ms[ch]) > 5000U) {
-            s_preset_mode[ch] = false;
+        if (s_preset_temp[ch] && (uint32_t)(millis() - s_preset_ms[ch]) > 10000U) {
+            s_preset_temp[ch] = false;
         }
     }
 }
