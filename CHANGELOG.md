@@ -2,6 +2,24 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.17 - 2026-12-13 (Phases R4–R5: permanent LPC1315 Flash persistence, combined 0xB000 updater v0.2.0 & slim front 0.5.0)
+
+- **Flash-Linked `OpenRiser v5.04` (`firmware/riser/lpc1315_flash.ld`, `startup_riser.c`, `CMakeLists.txt`, `tools/patch_lpc1315_flash.py`):**
+  - Added Flash target `riser_open_flash.bin` (`5,376 / 32,768` B, `21` pages / `2` of `8` sectors, `27,392` B free, `CRC32=0xC9625BE3`) with valid ARM vector checksum (`0x001C = 0xEFFFD076`) and link-time + post-build enforced **`NO CRP` (`0x02FC = 0xFFFFFFFF`)**.
+  - Added `.data` Flash→SRAM copy and `SYSAHBCLKCTRL` bit-12 clock guard before `LPC_USART->LSR` polling in `firmware/riser/startup_riser.c` for clean cold Flash boot.
+- **Combined Front + Riser Resident Mini-Updater `v0.2.0` (`firmware/updater/main.c`, `tools/flash_riser.py`):**
+  - Extended `0xB000..0xDFFF` resident updater to **`11,968 / 12,288` B** (`320` B free, direct-register `115200` bps UART0/UART1 ISP) supporting selective CH1/CH2 Flash erase/write/CRC-32 verify (`RISER:ENTER`, `RISER:ERASE`, `RISER:WRITE`, `RISER:VERIFY`, `RISER:EXIT`) with Part ID (`0x3A010523`), vector checksum, and hard firmware `NO CRP` (`0x02FC = 0xFFFFFFFF`) gates.
+  - Installed hands-free via `updater_installer.bin` (`14,468` B); passed 100% read-only ISP CRC-32 verification (`0x569B0B82`) on both untouched stock CH1 and CH2 Flash images prior to any erase.
+- **Slim Flash-Boot Front App `0.5.0` (`firmware/app/riser_link.c`, `scpi.c`, `firmware/CMakeLists.txt`):**
+  - Removed embedded RAM-boot riser blob and ISP loader (`-DRISER_FLASH_BOOT`), reclaiming **`6,168` B** of front Flash (`27,552 / 36,864` B, **`9,312` B free**, `CRC32=0x3A859C98`) and cutting riser cold boot to `< 360 ms`.
+- **Staged Flash, Rollback Drill & Live Verification:**
+  - Flashed CH2 (`3.75 s`, `CRC32=0xC9625BE3`) → cold-boot verified `fw=504 ram=0` alongside stock CH1 `fw=406 ram=0` → completed 1-command rollback drill to `backups/riser_ch2_flash_32k.bin` (`18.70 s`, `CRC32=0x569B0B82`, `fw=406 ram=0`) → flashed both CH2 and CH1 permanently to `OpenRiser v5.04` (`3.75 s` each, `CRC32=0xC9625BE3`).
+  - Documented fixed `~0.15%` `VDD_MCU` shift between ROM-ISP RAM-boot and direct Flash-boot; re-calibrated Flash-booted CH2 on Keysight `34465A` (`VSET=36080,+422,k2=+19`, `VACT=59798,-160,k2=-8`, `Max |Set Err| = 7.78 mV`, `Max |Meas Err| = 16.77 mV`, cold-boot `10 V = 9.999985 V`), verified live `5 V/s` slew on DMM, CH1 OPP `500 ms` debounce + OTP hysteresis, and Shelly cold power-cycle (`fw=504 ram=0 rxerr=0`).
+- **Files Added / Updated:**
+  - `firmware/riser/lpc1315_flash.ld`, `firmware/riser/lpc1315_ram.ld`, `firmware/riser/startup_riser.c`, `firmware/riser/CMakeLists.txt`
+  - `firmware/updater/main.c`, `firmware/app/riser_link.c`, `firmware/app/scpi.c`, `firmware/CMakeLists.txt`
+  - `tools/patch_lpc1315_flash.py`, `tools/flash_riser.py`, `tools/test_riser_r3.py`, `docs/stage3-bench-verification.md`
+
 ## 0.0.16 - 2026-12-13 (Phase R3 OpenRiser v5.04 / 0.4.3-r3: slew-rate soft-start, constant-power foldback & OPP/OTP verification)
 
 - **`OpenRiser v5.04` (`firmware/riser/main.c`, `4,784 / 7,392` B RAM image; front `0.4.3-r3` `33,720 / 36,864` B, `3,144` B free, `CRC32=0xE52DD9C3`):**

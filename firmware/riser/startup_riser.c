@@ -6,7 +6,13 @@
 extern void SystemInit(void);
 extern int  main(void);
 extern void _vStackTop(void);
-extern unsigned int _bss, _ebss;
+extern unsigned int _sidata, _sdata, _edata, _bss, _ebss;
+
+#ifdef RISER_FLASH_BUILD
+// Hard-pinned NO CRP (0xFFFFFFFF) at 0x02FC so UART ISP & SWD remain permanently unlocked
+__attribute__((used, section(".crp")))
+const uint32_t g_lpc1315_crp_no_crp = 0xFFFFFFFFUL;
+#endif
 
 void ResetISR(void) __attribute__((naked, aligned(4), section(".after_vectors")));
 void ResetISR_C(void) __attribute__((noreturn, used, section(".after_vectors")));
@@ -60,14 +66,23 @@ void ResetISR(void) {
 }
 
 void ResetISR_C(void) {
-    // Wait for ROM ISP "0\r\n" reply to finish shifting out at 115200 bps before changing PLL/UART
-    for (volatile uint32_t i = 0; i < 20000U; i++) {
-        if (LPC_USART->LSR & UART_LSR_TEMT) break;
+    // RAM-boot only: wait for ROM ISP "0\r\n" reply if UART0 clock is already active
+    if (LPC_SYSCTL->SYSAHBCLKCTRL & (1UL << 12)) {
+        for (volatile uint32_t i = 0; i < 20000U; i++) {
+            if (LPC_USART->LSR & UART_LSR_TEMT) break;
+        }
     }
 
     SCB->VTOR = (uint32_t)g_pfnVectors;
     __DSB();
     __ISB();
+
+    // Copy .data from Flash to SRAM (no-op in RAM-boot where _sidata == _sdata)
+    if (&_sidata != &_sdata) {
+        const unsigned int *src = &_sidata;
+        unsigned int *dst = &_sdata;
+        while (dst < &_edata) *dst++ = *src++;
+    }
 
     unsigned int *dst = &_bss;
     while (dst < &_ebss) *dst++ = 0;
@@ -80,6 +95,7 @@ void ResetISR_C(void) {
 
 void IntDefaultHandler(void) {
     // Fail-safe: force output disable HIGH on any unhandled fault
+    LPC_GPIO_PORT->DIR[0] |= (1UL << 17);
     LPC_GPIO_PORT->B[0][17] = 1;
     while (1) {}
 }

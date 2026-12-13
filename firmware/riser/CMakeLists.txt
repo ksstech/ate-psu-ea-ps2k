@@ -53,3 +53,30 @@ add_custom_command(TARGET riser_open.elf POST_BUILD
     COMMAND ${CMAKE_SIZE} $<TARGET_FILE:riser_open.elf>
     COMMENT "Generating RAM-bootable LPC1315 riser_open.bin"
 )
+
+add_executable(riser_open_flash.elf
+    startup_riser.c
+    main.c
+)
+target_compile_definitions(riser_open_flash.elf PRIVATE RISER_FLASH_BUILD)
+target_include_directories(riser_open_flash.elf PRIVATE "${UE_RISER_DIR}")
+target_link_libraries(riser_open_flash.elf PRIVATE lpc13xx_hal)
+target_link_options(riser_open_flash.elf PRIVATE
+    -mcpu=cortex-m3
+    -mthumb
+    -Os
+    -Wl,--gc-sections
+    -Wl,--no-warn-rwx-segments
+    --specs=nano.specs
+    --specs=nosys.specs
+    -T "${CMAKE_SOURCE_DIR}/lpc1315_flash.ld"
+    -Wl,-Map=${CMAKE_BINARY_DIR}/riser_open_flash.map
+)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_custom_command(TARGET riser_open_flash.elf POST_BUILD
+    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:riser_open_flash.elf> ${CMAKE_BINARY_DIR}/riser_open_flash.raw.bin
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/../../tools/patch_lpc1315_flash.py"
+            ${CMAKE_BINARY_DIR}/riser_open_flash.raw.bin ${CMAKE_BINARY_DIR}/riser_open_flash.bin
+    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:riser_open_flash.elf>
+    COMMENT "Generating & auditing Flash-bootable LPC1315 riser_open_flash.bin"
+)

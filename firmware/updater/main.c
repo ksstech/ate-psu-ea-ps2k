@@ -1,7 +1,6 @@
 #include "chip.h"
 #include "stopwatch.h"
 #include "board_pins.h"
-#include "lcd_status.h"
 #include "usb_cdc.h"
 #include "updater_abi.h"
 #include <string.h>
@@ -14,6 +13,21 @@ typedef void (*iap_fn_t)(uint32_t cmd[5], uint32_t res[5]);
 static uint32_t s_cclk_khz = 96000;
 static uint8_t  s_page_buf[256] __attribute__((aligned(4)));
 static char     s_cmd_line[600];
+static bool     s_riser_isp[2];
+
+#define RISER_LPC1315_PID  0x3A010523UL
+#define RISER_ISP_RAM_BUF  0x10000400UL // Safe SRAM buffer above ROM ISP scratch
+#define RISER_NO_CRP       0xFFFFFFFFUL
+
+static uint32_t crc32_update(uint32_t crc, const uint8_t *buf, uint32_t len) {
+    for (uint32_t i = 0; i < len; i++) {
+        crc ^= buf[i];
+        for (int b = 0; b < 8; b++) {
+            crc = (crc & 1) ? ((crc >> 1) ^ 0xEDB88320UL) : (crc >> 1);
+        }
+    }
+    return crc;
+}
 
 static uint16_t crc16_ccitt(const uint8_t *buf, uint32_t len) {
     uint16_t crc = 0xFFFF;
@@ -30,10 +44,8 @@ static uint32_t crc32_flash(uint32_t addr, uint32_t len) {
     uint32_t crc = 0xFFFFFFFFUL;
     const volatile uint8_t *p = (const volatile uint8_t *)(uintptr_t)addr;
     for (uint32_t i = 0; i < len; i++) {
-        crc ^= p[i];
-        for (int b = 0; b < 8; b++) {
-            crc = (crc & 1) ? ((crc >> 1) ^ 0xEDB88320UL) : (crc >> 1);
-        }
+        uint8_t b = p[i];
+        crc = crc32_update(crc, &b, 1);
     }
     return ~crc;
 }
@@ -133,36 +145,322 @@ static void cmd_info(void) {
     usb_cdc_puts("OK\r\n");
 }
 
-static void cmd_flash_write(const char *args) {
+static void err_reply(const char *tag) {
+    usb_cdc_puts("ERR:");
+    usb_cdc_puts(tag);
+    usb_cdc_puts("\r\n");
+}
+
+static bool parse_page_args(const char *args, uint32_t *out_addr) {
     uint32_t addr = 0, rx_crc = 0;
     const char *hex_tok = next_tok(args);
     const char *crc_tok = next_tok(hex_tok);
-    if (!parse_hex32(args, &addr) || !parse_hex32(crc_tok, &rx_crc)) {
-        usb_cdc_puts("ERR:BAD_ARGS\r\n");
-        return;
-    }
-    // Decode exactly 512 hex chars (256 bytes)
+    if (!parse_hex32(args, &addr) || !parse_hex32(crc_tok, &rx_crc)) { err_reply("ARGS"); return false; }
     for (uint32_t i = 0; i < 256; i++) {
         int hi = hex_val(hex_tok[i * 2]);
         int lo = hex_val(hex_tok[i * 2 + 1]);
-        if (hi < 0 || lo < 0) {
-            usb_cdc_puts("ERR:BAD_HEX\r\n");
-            return;
-        }
+        if (hi < 0 || lo < 0) { err_reply("HEX"); return false; }
         s_page_buf[i] = (uint8_t)((hi << 4) | lo);
     }
-    if (hex_tok[512] != ' ') {
-        usb_cdc_puts("ERR:BAD_LEN\r\n");
-        return;
+    if (hex_tok[512] != ' ') { err_reply("LEN"); return false; }
+    if (crc16_ccitt(s_page_buf, 256) != (uint16_t)rx_crc) { err_reply("CRC16"); return false; }
+    *out_addr = addr;
+    return true;
+}
+
+static void cmd_flash_write(const char *args) {
+    uint32_t addr = 0;
+    if (!parse_page_args(args, &addr)) return;
+    if (!iap_write_page256(addr, s_page_buf)) { err_reply("IAP_WR"); return; }
+    usb_cdc_puts("OK\r\n");
+}
+
+// --- Selective Riser LPC1315 UART ISP Flasher (direct 115200 8N1 regs -> zero HAL bloat) ---
+
+static void isp_uart_init(uint8_t ch) {
+    LPC_USART_T *u = riser_uart(ch);
+    Chip_Clock_EnablePeriphClock(ch == 0 ? SYSCTL_CLOCK_UART0 : SYSCTL_CLOCK_UART1);
+    LPC_SYSCTL->PCLKSEL[0] &= ~(3UL << (ch == 0 ? 6U : 8U)); // CCLK/4 = 24 MHz
+    u->IER  = 0;
+    u->LCR  = UART_LCR_WLEN8 | UART_LCR_SBS_1BIT | UART_LCR_DLAB_EN;
+    u->DLL  = 13U; // 24 MHz / (16 * 13) = 115,385 bps (+0.33%)
+    u->DLM  = 0U;
+    u->FDR  = 0x10U;
+    u->LCR  = UART_LCR_WLEN8 | UART_LCR_SBS_1BIT;
+    u->FCR  = UART_FCR_FIFO_EN | UART_FCR_RX_RS | UART_FCR_TX_RS;
+    u->TER1 = UART_TER1_TXEN;
+}
+
+static void isp_flush(uint8_t ch) {
+    LPC_USART_T *u = riser_uart(ch);
+    u->FCR = UART_FCR_FIFO_EN | UART_FCR_RX_RS | UART_FCR_TX_RS;
+    while (u->LSR & UART_LSR_RDR) { (void)u->RBR; }
+}
+
+static void isp_send(uint8_t ch, const char *s, uint32_t len) {
+    LPC_USART_T *u = riser_uart(ch);
+    for (uint32_t i = 0; i < len; i++) {
+        while (!(u->LSR & UART_LSR_THRE)) {}
+        u->THR = (uint8_t)s[i];
     }
-    if (crc16_ccitt(s_page_buf, 256) != (uint16_t)rx_crc) {
-        usb_cdc_puts("ERR:CRC16\r\n");
-        return;
+}
+
+static void isp_puts(uint8_t ch, const char *s) {
+    isp_send(ch, s, (uint32_t)strlen(s));
+}
+
+static int isp_readline(uint8_t ch, char *buf, uint32_t max_len, uint32_t timeout_ms) {
+    LPC_USART_T *u = riser_uart(ch);
+    uint32_t pos = 0, t0 = millis();
+    while ((uint32_t)(millis() - t0) < timeout_ms) {
+        if (u->LSR & UART_LSR_RDR) {
+            uint8_t b = (uint8_t)u->RBR;
+            if (b == '\n') {
+                while (pos > 0 && buf[pos - 1] == '\r') pos--;
+                buf[pos] = '\0';
+                return (int)pos;
+            }
+            if (pos + 1 < max_len) buf[pos++] = (char)b;
+        }
     }
-    if (!iap_write_page256(addr, s_page_buf)) {
-        usb_cdc_puts("ERR:IAP_WRITE\r\n");
-        return;
+    buf[pos] = '\0';
+    return -1;
+}
+
+static bool isp_expect(uint8_t ch, const char *want, uint32_t timeout_ms) {
+    char line[64];
+    for (int i = 0; i < 3; i++) {
+        if (isp_readline(ch, line, sizeof(line), timeout_ms) < 0) return false;
+        if (strcmp(line, want) == 0) return true;
     }
+    return false;
+}
+
+static uint32_t fmt_dec(char *out, uint32_t v) {
+    if (v == 0) { out[0] = '0'; return 1; }
+    char rev[12];
+    int r = 0;
+    while (v) { rev[r++] = (char)('0' + (v % 10U)); v /= 10U; }
+    uint32_t n = 0;
+    while (r--) out[n++] = rev[r];
+    return n;
+}
+
+static bool parse_dec(const char *s, uint32_t *out) {
+    if (!s || !s[0]) return false;
+    uint32_t v = 0;
+    while (*s) {
+        if (*s < '0' || *s > '9') return false;
+        v = v * 10U + (uint32_t)(*s++ - '0');
+    }
+    *out = v;
+    return true;
+}
+
+static bool isp_cmd(uint8_t ch, char op, uint32_t a, uint32_t b, uint32_t c, bool has_c, uint32_t tmo) {
+    char cmd[48];
+    uint32_t p = 0;
+    cmd[p++] = op; cmd[p++] = ' ';
+    p += fmt_dec(&cmd[p], a);
+    cmd[p++] = ' ';
+    p += fmt_dec(&cmd[p], b);
+    if (has_c) { cmd[p++] = ' '; p += fmt_dec(&cmd[p], c); }
+    cmd[p++] = '\r'; cmd[p++] = '\n'; cmd[p] = '\0';
+    isp_flush(ch);
+    isp_puts(ch, cmd);
+    return isp_expect(ch, "0", tmo);
+}
+
+static uint32_t uuencode_line(char *dst, const uint8_t *src, uint32_t srclen) {
+    uint32_t p = 0;
+    dst[p++] = (char)(0x20U + srclen);
+    for (uint32_t i = 0; i < srclen; i += 3U) {
+        uint32_t b0 = src[i];
+        uint32_t b1 = (i + 1U < srclen) ? src[i + 1U] : 0U;
+        uint32_t b2 = (i + 2U < srclen) ? src[i + 2U] : 0U;
+        uint32_t g  = (b0 << 16) | (b1 << 8) | b2;
+        for (int j = 0; j < 4; j++) {
+            uint8_t c = (uint8_t)((g >> 18) & 0x3FU);
+            dst[p++] = (char)(c ? (0x20U + c) : 0x60U);
+            g <<= 6;
+        }
+    }
+    dst[p++] = '\r'; dst[p++] = '\n';
+    return p;
+}
+
+static int uudecode_line(const char *src, uint8_t *dst, uint32_t max_out) {
+    if (!src[0]) return -1;
+    uint32_t n = (uint32_t)((uint8_t)src[0] - 0x20U);
+    if (n == 0 || n > 45U || n > max_out) return -1;
+    uint32_t si = 1, di = 0;
+    while (di < n) {
+        if (!src[si] || !src[si+1] || !src[si+2] || !src[si+3]) return -1;
+        uint32_t g = 0;
+        for (int k = 0; k < 4; k++) {
+            char c = src[si++];
+            uint8_t v = (c == '`') ? 0U : (uint8_t)((c - 0x20) & 0x3F);
+            g = (g << 6) | v;
+        }
+        if (di < n) dst[di++] = (uint8_t)(g >> 16);
+        if (di < n) dst[di++] = (uint8_t)(g >> 8);
+        if (di < n) dst[di++] = (uint8_t)(g);
+    }
+    return (int)di;
+}
+
+static bool parse_riser_ch(const char *s, uint8_t *ch) {
+    if ((s[0] == '1' || s[0] == '2') && (s[1] == '\0' || s[1] == ' ')) {
+        *ch = (uint8_t)(s[0] - '1');
+        return true;
+    }
+    err_reply("CH");
+    return false;
+}
+
+static void cmd_riser_enter(const char *args) {
+    uint8_t ch = 0;
+    if (!parse_riser_ch(args, &ch)) return;
+    s_riser_isp[ch] = false;
+    riser_reset(ch ^ 1U, false);
+    riser_reset(ch, false);
+    riser_isp(ch, false); // Pull ISP low for ROM UART bootloader
+    isp_uart_init(ch);
+    delay_ms(5);
+    riser_reset(ch, true);
+    delay_ms(350); // Reset supervisor delay
+    isp_flush(ch);
+
+    char line[48];
+    uint32_t pid = 0;
+    isp_puts(ch, "?");
+    if (!isp_expect(ch, "Synchronized", 500)) goto fail;
+    isp_puts(ch, "Synchronized\r\n");
+    if (!isp_expect(ch, "OK", 500)) goto fail;
+    isp_puts(ch, "12000\r\n");
+    if (!isp_expect(ch, "OK", 500)) goto fail;
+    isp_puts(ch, "A 0\r\n");
+    if (!isp_expect(ch, "0", 500)) goto fail;
+    delay_ms(5);
+    isp_flush(ch);
+
+    // Verify LPC1315 Part ID (0x3A010523) before unlocking write/erase
+    isp_puts(ch, "J\r\n");
+    if (!isp_expect(ch, "0", 500) || isp_readline(ch, line, sizeof(line), 500) < 0 ||
+        !parse_dec(line, &pid) || pid != RISER_LPC1315_PID) goto fail;
+    isp_puts(ch, "U 23130\r\n");
+    if (!isp_expect(ch, "0", 500)) goto fail;
+
+    s_riser_isp[ch] = true;
+    usb_cdc_puts("PART_ID: 0x"); usb_cdc_put_hex32(pid); usb_cdc_puts("\r\nOK\r\n");
+    return;
+fail:
+    riser_reset(ch, false);
+    err_reply("ISP");
+}
+
+static void cmd_riser_erase(const char *args) {
+    uint8_t ch = 0;
+    uint32_t sec_end = 0;
+    if (!parse_riser_ch(args, &ch)) return;
+    if (!s_riser_isp[ch]) { err_reply("NOISP"); return; }
+    if (!parse_hex32(next_tok(args), &sec_end) || sec_end > 7U) { err_reply("SEC"); return; }
+    if (!isp_cmd(ch, 'P', 0, sec_end, 0, false, 500) ||
+        !isp_cmd(ch, 'E', 0, sec_end, 0, false, 2500)) { err_reply("RERASE"); return; }
+    usb_cdc_puts("OK\r\n");
+}
+
+static void cmd_riser_write(const char *args) {
+    uint8_t ch = 0;
+    uint32_t addr = 0;
+    if (!parse_riser_ch(args, &ch)) return;
+    if (!s_riser_isp[ch]) { err_reply("NOISP"); return; }
+    if (!parse_page_args(next_tok(args), &addr)) return;
+    if (addr > 0x7F00U || (addr & 0xFFU)) { err_reply("ADDR"); return; }
+
+    // Hard firmware NO CRP & valid vector checksum gates before any Flash write
+    if (addr == 0x0200U) {
+        uint32_t crp = 0;
+        memcpy(&crp, s_page_buf + 0xFCU, 4);
+        if (crp != RISER_NO_CRP) { err_reply("CRP"); return; }
+    }
+    if (addr == 0x0000U) {
+        uint32_t vsum = 0;
+        for (int i = 0; i < 8; i++) {
+            uint32_t w = 0;
+            memcpy(&w, s_page_buf + i * 4, 4);
+            vsum += w;
+        }
+        if (vsum != 0) { err_reply("VEC"); return; }
+    }
+
+    // 1. Write 256 B to riser SRAM buffer via UU-encoded ISP 'W'
+    if (!isp_cmd(ch, 'W', RISER_ISP_RAM_BUF, 256U, 0, false, 500)) { err_reply("RW"); return; }
+    uint32_t off = 0, cksum = 0;
+    char uu[72];
+    while (off < 256U) {
+        uint32_t n = (256U - off > 45U) ? 45U : (256U - off);
+        for (uint32_t i = 0; i < n; i++) cksum += s_page_buf[off + i];
+        isp_send(ch, uu, uuencode_line(uu, s_page_buf + off, n));
+        off += n;
+    }
+    uint32_t cp = fmt_dec(uu, cksum);
+    uu[cp++] = '\r'; uu[cp++] = '\n'; uu[cp] = '\0';
+    isp_puts(ch, uu);
+    if (!isp_expect(ch, "OK", 1000)) { err_reply("RWACK"); return; }
+
+    // 2. Prepare sector & copy 256 B from SRAM -> Flash
+    uint32_t sec = addr >> 12;
+    if (!isp_cmd(ch, 'P', sec, sec, 0, false, 500) ||
+        !isp_cmd(ch, 'C', addr, RISER_ISP_RAM_BUF, 256U, true, 1500)) { err_reply("RPROG"); return; }
+    usb_cdc_puts("OK\r\n");
+}
+
+static void cmd_riser_verify(const char *args) {
+    uint8_t ch = 0;
+    uint32_t len = 0, want_crc = 0;
+    if (!parse_riser_ch(args, &ch)) return;
+    if (!s_riser_isp[ch]) { err_reply("NOISP"); return; }
+    const char *t_len = next_tok(args);
+    const char *t_crc = next_tok(t_len);
+    if (!parse_hex32(t_len, &len) || !parse_hex32(t_crc, &want_crc) ||
+        len < 0x400U || len > 0x8000U || (len & 0xFFU)) { err_reply("ARGS"); return; }
+
+    uint32_t crc = 0xFFFFFFFFUL, crp_rb = 0;
+    char line[80];
+    for (uint32_t addr = 0; addr < len; addr += 256U) {
+        if (!isp_cmd(ch, 'R', addr, 256U, 0, false, 500)) { err_reply("RR"); return; }
+        uint32_t got = 0, cksum = 0;
+        while (got < 256U) {
+            if (isp_readline(ch, line, sizeof(line), 500) < 0) { err_reply("RTMO"); return; }
+            int dec = uudecode_line(line, s_page_buf + got, 256U - got);
+            if (dec <= 0) { err_reply("RUU"); return; }
+            for (int i = 0; i < dec; i++) cksum += s_page_buf[got + (uint32_t)i];
+            got += (uint32_t)dec;
+        }
+        uint32_t rx_cs = 0;
+        if (isp_readline(ch, line, sizeof(line), 500) < 0 || !parse_dec(line, &rx_cs) || rx_cs != cksum) {
+            isp_puts(ch, "RESEND\r\n");
+            err_reply("RCSUM");
+            return;
+        }
+        isp_puts(ch, "OK\r\n");
+        crc = crc32_update(crc, s_page_buf, 256U);
+        if (addr == 0x0200U) memcpy(&crp_rb, s_page_buf + 0xFCU, 4);
+    }
+    crc = ~crc;
+    usb_cdc_puts("CRC32: 0x"); usb_cdc_put_hex32(crc); usb_cdc_puts("\r\n");
+    if (crp_rb != RISER_NO_CRP) { err_reply("CRP"); return; }
+    if (crc != want_crc)        { err_reply("CRC"); return; }
+    usb_cdc_puts("OK\r\n");
+}
+
+static void cmd_riser_exit(const char *args) {
+    uint8_t ch = 0;
+    if (!parse_riser_ch(args, &ch)) return;
+    s_riser_isp[ch] = false;
+    riser_reset(ch, false);
+    riser_isp(ch, true);
     usb_cdc_puts("OK\r\n");
 }
 
@@ -189,23 +487,26 @@ static void cmd_flash_verify(const char *args) {
 
 static void dispatch_cmd(const char *line) {
     if (strcmp(line, "*IDN?") == 0) {
-        usb_cdc_puts("EA-PS2342-06B,UPDATER,0.1.0,0xB000\r\n");
+        usb_cdc_puts("EA-PS2342-06B,UPDATER,0.2.0,0xB000\r\n");
     } else if (strcmp(line, "INFO?") == 0) {
         cmd_info();
     } else if (strcmp(line, "FLASH:ERASE") == 0) {
-        lcd_show("UPdAtEr ", "ErASE   ");
-        if (iap_erase_app_sectors()) {
-            usb_cdc_puts("OK\r\n");
-            lcd_show("UPdAtEr ", "PrOG    ");
-        } else {
-            usb_cdc_puts("ERR:IAP_ERASE\r\n");
-            lcd_show("UPdAtEr ", "ErrOr   ");
-        }
+        if (iap_erase_app_sectors()) usb_cdc_puts("OK\r\n");
+        else err_reply("ERASE");
     } else if (strncmp(line, "FLASH:WRITE ", 12) == 0) {
         cmd_flash_write(line + 12);
     } else if (strncmp(line, "FLASH:VERIFY ", 13) == 0) {
         cmd_flash_verify(line + 13);
-        lcd_show("UPdAtEr ", "rEAdY   ");
+    } else if (strncmp(line, "RISER:ENTER ", 12) == 0) {
+        cmd_riser_enter(line + 12);
+    } else if (strncmp(line, "RISER:ERASE ", 12) == 0) {
+        cmd_riser_erase(line + 12);
+    } else if (strncmp(line, "RISER:WRITE ", 12) == 0) {
+        cmd_riser_write(line + 12);
+    } else if (strncmp(line, "RISER:VERIFY ", 13) == 0) {
+        cmd_riser_verify(line + 13);
+    } else if (strncmp(line, "RISER:EXIT ", 11) == 0) {
+        cmd_riser_exit(line + 11);
     } else if (strcmp(line, "REBOOT") == 0) {
         if (!app_header_valid()) {
             usb_cdc_puts("ERR:NO_VALID_APP\r\n");
@@ -238,8 +539,6 @@ int main(void) {
     led_tracking(true);
 
     StopWatch_Init();
-    lcd_init();
-    lcd_show("UPdAtEr ", "rEAdY   ");
     usb_cdc_init();
 
     uint32_t last_blink = 0;

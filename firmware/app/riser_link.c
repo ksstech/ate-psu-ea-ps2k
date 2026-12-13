@@ -1,5 +1,7 @@
 #include "riser_link.h"
+#ifndef RISER_FLASH_BOOT
 #include "riser_isp_boot.h"
+#endif
 #include "nvm_store.h"
 #include "app_board.h"
 #include <string.h>
@@ -263,10 +265,32 @@ void riser_link_init(void) {
     memset(g_ch, 0, sizeof(g_ch));
     load_flash_cal();
 
-    // RAM-boot custom OpenRiser firmware onto both LPC1315 risers (with automatic stock fallback)
     bool booted_ram[2] = { false, false };
     uint8_t isp_err[2] = { 0, 0 };
+#ifdef RISER_FLASH_BOOT
+    // Boot both LPC1315 risers directly from internal Flash (< 360 ms total)
+    for (uint8_t ch = 0; ch < 2; ch++) {
+        riser_reset(ch, false);
+        riser_isp(ch, true); // HIGH = normal internal Flash boot
+        LPC_USART_T *u = riser_uart(ch);
+        Chip_UART_Init(u);
+        Chip_UART_SetBaud(u, 500000);
+        Chip_UART_ConfigData(u, UART_LCR_WLEN8 | UART_LCR_SBS_1BIT);
+        Chip_UART_SetupFIFOS(u, UART_FCR_FIFO_EN | UART_FCR_RX_RS | UART_FCR_TX_RS);
+        Chip_UART_TXEnable(u);
+    }
+    delay_ms(10);
+    riser_reset(0, true);
+    riser_reset(1, true);
+    wdt_feed();
+    delay_ms(350); // Hardware reset supervisor delay (~300 ms)
+    wdt_feed();
+    uart_flush(0);
+    uart_flush(1);
+#else
+    // Legacy RAM-boot path (with automatic stock fallback)
     riser_isp_boot_all(booted_ram, isp_err);
+#endif
 
     for (uint8_t ch = 0; ch < 2; ch++) {
         g_ch[ch].ram_booted = booted_ram[ch];

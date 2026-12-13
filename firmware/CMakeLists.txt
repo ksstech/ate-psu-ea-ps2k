@@ -76,7 +76,6 @@ add_custom_command(TARGET dumper.elf POST_BUILD
 add_executable(updater.elf
     updater/startup_updater.c
     dumper/sysinit.c
-    dumper/lcd_status.c
     updater/usb_desc_upd.c
     updater/usb_cdc_upd.c
     updater/main.c
@@ -91,6 +90,7 @@ target_link_libraries(updater.elf PRIVATE
     lpc175x_hal
     "${LPC17_DIR}/libs/libusbd_175x_6x_lib.a"
 )
+target_compile_options(updater.elf PRIVATE -Os -fno-inline-small-functions)
 target_link_options(updater.elf PRIVATE
     -mcpu=cortex-m3
     -mthumb
@@ -101,12 +101,13 @@ target_link_options(updater.elf PRIVATE
     -T "${CMAKE_SOURCE_DIR}/ld/lpc1752_updater.ld"
     -Wl,-Map=${CMAKE_BINARY_DIR}/updater.map
 )
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_custom_command(
     OUTPUT ${CMAKE_BINARY_DIR}/updater.bin
     DEPENDS updater.elf
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:updater.elf> ${CMAKE_BINARY_DIR}/updater.bin
     COMMAND ${CMAKE_SIZE} $<TARGET_FILE:updater.elf>
-    COMMAND python "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" --updater "${CMAKE_BINARY_DIR}/updater.bin"
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" --updater "${CMAKE_BINARY_DIR}/updater.bin"
     COMMENT "Generating and verifying 0xB000 updater.bin"
 )
 add_custom_target(updater_bin ALL DEPENDS ${CMAKE_BINARY_DIR}/updater.bin)
@@ -143,12 +144,11 @@ target_link_options(updater_installer.elf PRIVATE
 add_custom_command(TARGET updater_installer.elf POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:updater_installer.elf> ${CMAKE_BINARY_DIR}/updater_installer.bin
     COMMAND ${CMAKE_SIZE} $<TARGET_FILE:updater_installer.elf>
-    COMMAND python "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/updater_installer.bin"
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/updater_installer.bin"
     COMMENT "Generating and verifying updater_installer.bin for PS2000T"
 )
 
-# Stage 3.1+: Open Front-Panel Firmware (bare-metal, <= 36 KB)
-set(RISER_BIN "${CMAKE_SOURCE_DIR}/../build/riser/riser_open.bin")
+# Stage 3.5 / Phase R5: Slim Flash-Boot Open Front-Panel Firmware (risers boot directly from LPC1315 Flash)
 add_executable(ps2342_open.elf
     app/startup_app.c
     dumper/sysinit.c
@@ -157,16 +157,11 @@ add_executable(ps2342_open.elf
     app/display.c
     app/keypad.c
     app/nvm_store.c
-    app/riser_blob.S
-    app/riser_isp_boot.c
     app/riser_link.c
     app/scpi.c
     app/main.c
 )
-set_source_files_properties(app/riser_blob.S PROPERTIES
-    OBJECT_DEPENDS "${RISER_BIN}"
-    COMPILE_DEFINITIONS "RISER_BIN_PATH=\"${RISER_BIN}\""
-)
+target_compile_definitions(ps2342_open.elf PRIVATE RISER_FLASH_BOOT)
 target_include_directories(ps2342_open.elf PRIVATE
     common
     app

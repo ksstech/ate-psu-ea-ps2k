@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR "0.4.3-r3"
+#define FW_VERSION_STR "0.5.0"
 #define FWUP_TOKEN     "A55A1234"
 #define CAL_SEC_PIN    "2342"
 

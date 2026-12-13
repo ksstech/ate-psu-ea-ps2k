@@ -129,6 +129,24 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
   - **Guarded OTP hysteresis & `PIO0_13` thermal PWM curve (`DIAG:RISER:FAULT OTP,<raw>`):** `T=16000` (`0x3E80`) → no trip, exact `tpwm=26880`; `T=12800` (`< 0x3300`) → `QUES=0x80`, `OUTP=0`, exact `tpwm=45056`; `T=13824` (`0x3600`, inside `0x3300..0x3A00` band) + `OUTP:PROT:CLE` → stayed latched `0x80`; `T=15104` (`> 0x3A00`) → auto-cleared to `0x00`.
   - **Shelly cold power-cycle:** Both CH1 & CH2 cold-booted `fw=504 ram=1 err=0 rxerr=0` with all 8/8 `USER` calibrations intact and outputs OFF.
 
+### 3.6 Permanent `LPC1315` Internal Flash Persistence & Combined `0xB000` Updater (Phases R4–R5: `0.5.0` / Flash-Boot `OpenRiser v5.04`)
+- **Flash-Linked `OpenRiser v5.04` (`firmware/riser/lpc1315_flash.ld`, `tools/patch_lpc1315_flash.py`):**
+  - Built `build/riser/riser_open_flash.bin`: **`5,376 / 32,768` B** (`21` pages, `2 / 8` sectors, **`27,392` B free**), `MSP=0x10001FE0`, `ResetISR=0x000000A5`, valid ARM vector checksum `0x001C = 0xEFFFD076`, hard-pinned **`NO CRP` `0x02FC = 0xFFFFFFFF`**, `CRC32=0xC9625BE3`.
+  - Fixed Flash-boot startup in `firmware/riser/startup_riser.c`: `.data` Flash→SRAM copy (`_sidata -> _sdata.._edata`) and `SYSAHBCLKCTRL` bit-12 clock guard before `LPC_USART->LSR` polling.
+- **Combined Resident Front + Riser Mini-Updater `v0.2.0` (`0xB000..0xDFFF`, `11,968 / 12,288` B, `320` B free):**
+  - Extended `firmware/updater/main.c` with direct-register `115200` bps UART0/UART1 ISP flashing (`RISER:ENTER`, `RISER:ERASE`, `RISER:WRITE`, `RISER:VERIFY`, `RISER:EXIT`), enforcing Part ID `0x3A010523`, Sector `0..7` bounds, vector checksum `== 0`, and firmware-level **`NO CRP` `0x02FC = 0xFFFFFFFF`** gate on both write and CRC-32 readback.
+  - Installed hands-free via `updater_installer.bin` (`14,468` B); verified 100% read-only ISP CRC-32 match (`0x569B0B82`) on both untouched stock CH1 and CH2 Flash images prior to any erase.
+  - Added host programmer `tools/flash_riser.py` (`--ch 1|2`, `--dry-run`, `--no-reboot`).
+- **Slim Flash-Boot Front App `0.5.0` (`27,552 / 36,864` B, `9,312` B free — `+6,168` B front Flash reclaimed, `CRC32=0x3A859C98`):**
+  - Removed embedded RAM-boot riser blob and ISP loader from `ps2342_open.elf` (`-DRISER_FLASH_BOOT`); both risers now cold-boot directly from internal `LPC1315` Flash in `< 360 ms`.
+- **Staged Flash, Rollback Drill & Live Verification:**
+  - **CH2 first:** Flashed `riser_open_flash.bin` in `3.75 s` (`CRC32=0xC9625BE3`) → Shelly cold power-cycle confirmed CH2 `fw=504 ram=0 rxerr=0` alongside untouched stock CH1 `fw=406 ram=0`.
+  - **1-command rollback drill:** Restored CH2 to `backups/riser_ch2_flash_32k.bin` (`128` pages, `18.70 s`, `CRC32=0x569B0B82`) → verified both risers back at `fw=406 ram=0` (`10.0315 V` live on Keysight `34465A`).
+  - **Both risers permanent:** Re-flashed CH2 (`3.75 s`) and flashed CH1 (`3.75 s`) to `OpenRiser v5.04` (`CRC32=0xC9625BE3` on both); Shelly cold power-cycle verified `0.5.0` + both CH1 & CH2 `fw=504 ram=0 err=0 rxerr=0`.
+  - **RAM-boot vs. Flash-boot `~0.15%` electrical shift finding:** Switching from ROM-ISP RAM-boot to direct internal Flash-boot shifted `VDD_MCU` by `~+0.15%` (`AD6 lp`: `50321 -> 50280`, matching stock `V4.06` Flash operating point; stable within `±1` count across Flash cold boots). Re-calibrated Flash-booted CH2 on Keysight `34465A` (`VSET=36080,+422,k2=+19`, `VACT=59798,-160,k2=-8`, Sector 15 wraparound `slot=1 seq=18 crc=0x7CEBE12C`): **`Max |Set Err| = 7.78 mV` (`10.000 V -> 9.999985 V` cold / `9.99899 V` warm, `30.000 V -> 30.00025 V`, `42.000 V -> 42.00302 V`)**, **`Max |Meas Err| = 16.77 mV`**.
+  - Verified live `5 V/s` slew soft-start on Keysight `34465A` (`t~0.8 s = 3.716 V`, settled `9.99775 V`) and Flash-booted CH1 `500 ms` OPP debounce + OTP `0x3300`/`0x3A00` hysteresis + `tpwm = 45056` (`rxok=2156 rxerr=0`).
+  - *Note:* Re-run `tools/cal_voltage_dmm.py --channel 1 --quadratic --cold-verify` when `OUT1` is next connected to `V/Ω` so CH1 voltage coefficients also reflect the permanent Flash-boot operating point (and optionally zero-check `IACT` if desired).
+
 ---
 
 ## 4. Native SCPI-99 Command Quick Reference (`115200 8N1` / USB CDC)

@@ -52,12 +52,12 @@ def main() -> int:
         print("\n=== [1] Boot, Riser v5.04 & Legacy NVM Check ===")
         idn = p.query("*IDN?")
         print("  IDN :", idn)
-        assert "0.4.3-r3" in idn, f"Unexpected IDN: {idn}"
+        assert "0.4.3-r3" in idn or "0.5." in idn, f"Unexpected IDN: {idn}"
         risers = p.query_block("DIAG:RISER?")
         states = p.query_block("DIAG:STATE?")
         for ln in risers:
             print("  DIAG:", ln)
-            assert "fw=504" in ln and "ram=1 err=0" in ln
+            assert "fw=504" in ln and "err=0" in ln
         for ln in states[:2]:
             print("  STAT:", ln)
             assert "rxerr=0" in ln
@@ -237,7 +237,7 @@ def main() -> int:
         try:
             for ln in p.query_block("DIAG:RISER?"):
                 print("  COLD DIAG:", ln)
-                assert "fw=504" in ln and "ram=1 err=0" in ln
+                assert "fw=504" in ln and "err=0" in ln
             for ln in p.query_block("DIAG:STATE?")[:2]:
                 print("  COLD STAT:", ln)
                 assert "rxerr=0" in ln

@@ -21,10 +21,14 @@ SECTIONS
         . = ALIGN(4);
     } > RAM
 
+    _sidata = LOADADDR(.data);
+
     .data : ALIGN(4)
     {
+        _sdata = .;
         *(.data*)
         . = ALIGN(4);
+        _edata = .;
     } > RAM
 
     .bss (NOLOAD) : ALIGN(4)
