@@ -2,6 +2,21 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.16 - 2026-12-13 (Phase R3 OpenRiser v5.04 / 0.4.3-r3: slew-rate soft-start, constant-power foldback & OPP/OTP verification)
+
+- **`OpenRiser v5.04` (`firmware/riser/main.c`, `4,784 / 7,392` B RAM image; front `0.4.3-r3` `33,720 / 36,864` B, `3,144` B free, `CRC32=0xE52DD9C3`):**
+  - Added programmable voltage slew-rate soft-start (`OBJ 0x1F`, `0` = instant, `1..65535` raw counts/s) using exact `dt_ms` milli-count integration; bypassed immediately on `OUTP OFF` or any alarm trip for fail-safe shutoff.
+  - Added critically damped (`shift-3` IIR, `tau ~ 44 ms`) soft constant-power foldback (`OBJ 0x20`, `0` = off, `1..4762` raw power counts; `3968` = `100 W`) with turn-on pre-seed from `v_set` and full `0..42 V` tracking without low-voltage dead-zone lockup.
+  - Added guarded fault-injection test object (`OBJ 0x21`: bit 0 = synthetic OPP, bit 1 = synthetic `temp_cal`, auto-cleared on comm timeout or `*RST`) to verify `500 ms` OPP debounce, `0x3300`/`0x3A00` OTP hysteresis, and `PIO0_13` thermal PWM ramp non-destructively.
+- **Front-Panel SCPI & Link (`firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`):**
+  - Factored shared 4-byte `riser_set_2u16_obj()` helper and exposed `riser_get_u16_obj()` / `riser_set_fault_inj()`.
+  - Added `VOLT:SLEW` / `VOLT:SLEW?`, `POW:LIM` / `POW:LIM?`, and PIN-guarded `DIAG:RISER:FAULT <OFF|OPP|OTP,<raw>>`; cleared all three in `*RST`.
+- **Automated Phase R3 Verification Suite (`tools/test_riser_r3.py`, `docs/stage3-bench-verification.md`):**
+  - Passed 100% live on bench: `5.0 V/s` up/down slew + instant OFF bypass on open CH2, closed-loop `0.504 W` foldback on CH1 `10 A` DCI (`DMM_I = 2.6941 A`, `p-p = 2.76 mA`, `P = 0.504 W`, restoring to `4.0001 A` / `+0.06 mA` on `POW:LIM 0`), exact `500 ms` OPP debounce & live clear gate, exact OTP `0x3300`/`0x3A00` hysteresis & `tpwm` (`26880` / `45056`), and Shelly cold power-cycle (`fw=504`, `rxerr=0`, 8/8 `USER` calibrations intact).
+- **Files Added / Updated:**
+  - `firmware/riser/main.c`, `firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`
+  - `tools/test_riser_r3.py`, `docs/stage3-bench-verification.md`
+
 ## 0.0.15 - 2026-12-13 (Phase R2 OpenRiser v5.03: quadratic mid-scale voltage bow trim, NVM persistence & --quadratic solver)
 
 - **`OpenRiser v5.03` (`firmware/riser/main.c`, `4,368 / 7,392` B RAM image; front image `31,784 / 36,864` B, `5,080` B free, `CRC32=0x7F9956AB`):**

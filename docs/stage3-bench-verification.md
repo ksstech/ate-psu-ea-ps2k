@@ -108,6 +108,24 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 ### 3.4 Physical Front-Panel HMI Qualification (`tools/test_front_panel.py`)
 - Verified all 4 rotary encoders (16-entry Gray-code quadrature table: exact `1:1` CW/CCW detents, gentle 2-click velocity acceleration), all 9 buttons (`PRESET` latch/unlatch, `V-FINE`, `I-FINE`, `ON/OFF` live output, `TRACKING` LED + dual-LCD sync), and `SYST:RWL` remote lockout on physical hardware.
 
+### 3.5 Riser Firmware Hardening & Features (Phases R1–R3: `OpenRiser v5.04` / Front `0.4.3-r3`)
+- **Binary Budgets (RAM-booted before Phase R4/R5 Flash persistence):**
+  - `build/riser/riser_open.bin`: **`4,784 / 7,392` B** (`2,608` B SRAM headroom free, zero warnings)
+  - `build/dumper/ps2342_open.bin`: **`33,720 / 36,864` B** (`3,144` B Flash headroom free, `CRC32=0xE52DD9C3`)
+- **Phase R1 (`OpenRiser v5.02` — Safety, Atomicity & `AD0`/`AD6` Characterization):**
+  - Armed `LPC1315` `250 ms` hardware `WWDT` (`12 MHz IRC / 4`, `TC = 750,000`), atomic `UART_IRQHandler` ↔ main-loop handoff, and stock `V4.06` unused-GPIO EMI hardening (`DIR0 = 0x0032E3FC | (1<<1)`, `DIR1 = 0x018887A1`).
+  - Verified live across `528 s` uptime + Shelly cold power-cycle + `20 s` soak (`80×` WDT timeout, `0` resets, `rxerr=0`), CH1 `10 A` CC (`<= 1.32 mA`) and `0.200 A` OCP (`0.12 mA`).
+  - Exposed `OBJ 0x1D` (`AD0` `ref` & `AD6` `lp` in `DIAG:RISER?`): across `0–42 V` (CH2) and `0–3 A` (CH1), `AD0` held within `±34..68 ppm` (`CH1 58344`, `CH2 58268`, `~0.890 * VDDA`) and `AD6` (ratiometric PWM loopback) held within `±20 ppm` (`CH1 50291`, `CH2 50323`); during cold-boot warm-up (`0–20 s`), `AD6` remained flat (`±1` count) while `AD0` rose `+0.08%`.
+- **Phase R2 (`OpenRiser v5.03` — Optional Quadratic Mid-Scale Voltage Bow Trim):**
+  - Added signed symmetric bow term `quad_bow(x, k2)` (`0` at `0 V` and `42 V`, peaking at `21 V`: `~1.81 mV/LSB` `VSET`, `~1.00 mV/LSB` `VACT`) via `OBJ 0x1E`, backward-compatible Sector 15 NVM storage (`cal_k2[2][2]` carved from zero-filled `pad[]`, preserving all 8/8 existing `USER` slots), `CAL:QUAD` SCPI, and `tools/cal_voltage_dmm.py --quadratic` (`--self-test` recovers synthetic `(gain, offset, k2)` within `<= 1` LSB).
+  - Live CH2 physics verified: at `21 V`, `k2_vact=+100` shifted `+104.0 mV` (`exp +100 mV`) and `k2_vset=+100` shifted `+182.0 mV` (`exp +181 mV`); at `42 V`, shifts were `+3.0 mV / +0.0 mV`; survived Shelly cold power-cycle (`12,-8`) and restored cleanly to `0,0`.
+- **Phase R3 (`OpenRiser v5.04` — Slew-Rate Soft-Start, Constant-Power Foldback & OPP/OTP Proof, `tools/test_riser_r3.py`):**
+  - **Programmable voltage slew-rate (`OBJ 0x1F`, `VOLT:SLEW`):** Verified `5.001 V/s` ramp on open CH2 (`0 -> 10 V`: `t~0.65 s = 2.446 V`, `t~1.25 s = 5.685 V`, `t~2.5 s = 10.003 V`; `10 -> 2 V`: `t~0.65 s = 7.614 V`, `t~3.25 s = 2.015 V`), with instant `OUTP OFF` bypass.
+  - **Critically damped constant-power foldback (`OBJ 0x20`, `POW:LIM`):** Verified live on CH1 `10 A` DCI (`<= 2.0 V`) with `Iset = 4.000 A`, `POW:LIM 0.500` (`0.504 W`): folded back smoothly to `DMM_I = 2.6941 A` (`p-p = 2.76 mA`), `PSU = 0.187 V / 2.694 A` → **`P = 0.504 W` exact**, and restored to `4.0001 A` (`+0.06 mA`) on `POW:LIM 0`.
+  - **Guarded `500 ms` OPP debounce (`OBJ 0x21`, `DIAG:RISER:FAULT OPP`):** Rejected (`-200`) when locked; when unlocked on CH2, did NOT trip at `200 ms` (`QUES=0x101`), tripped cleanly by `650 ms` (`QUES=0x40`, `OUTP=0`), refused `OUTP:PROT:CLE` while active, and cleared cleanly (`0x00`) once fault removed.
+  - **Guarded OTP hysteresis & `PIO0_13` thermal PWM curve (`DIAG:RISER:FAULT OTP,<raw>`):** `T=16000` (`0x3E80`) → no trip, exact `tpwm=26880`; `T=12800` (`< 0x3300`) → `QUES=0x80`, `OUTP=0`, exact `tpwm=45056`; `T=13824` (`0x3600`, inside `0x3300..0x3A00` band) + `OUTP:PROT:CLE` → stayed latched `0x80`; `T=15104` (`> 0x3A00`) → auto-cleared to `0x00`.
+  - **Shelly cold power-cycle:** Both CH1 & CH2 cold-booted `fw=504 ram=1 err=0 rxerr=0` with all 8/8 `USER` calibrations intact and outputs OFF.
+
 ---
 
 ## 4. Native SCPI-99 Command Quick Reference (`115200 8N1` / USB CDC)
@@ -115,16 +133,17 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 - **IEEE 488.2:** `*IDN?`, `*RST`, `*CLS`, `*ESR?`, `*STB?`, `*OPC`, `*OPC?`, `*SAV 0`, `*RCL 0`
 - **System:** `SYST:ERR?`, `SYST:VERS?`, `SYST:NOM?`, `SYST:REM`, `SYST:LOC`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `SYST:REBOOT`, `SYST:FWUP:ENTER A55A1234`
 - **Channel & Output:** `INST:NSEL <1|2>`, `INST:NSEL?`, `INST:SEL <OUT1|OUT2>`, `OUTP <ON|OFF|1|0>`, `OUTP?`, `OUTP:TRAC <ON|OFF>`, `OUTP:TRAC?`, `OUTP:PROT:CLE`
-- **Setpoints & Protections:** `VOLT <V>`, `VOLT?`, `CURR <A>`, `CURR?`, `APPL <V>[,<A>]`, `APPL?`, `VOLT:PROT <V>`, `VOLT:PROT?`, `CURR:PROT <A>`, `CURR:PROT?`
+- **Setpoints & Protections:** `VOLT <V>`, `VOLT?`, `VOLT:SLEW <V/s>`, `VOLT:SLEW?`, `CURR <A>`, `CURR?`, `POW:LIM <W>`, `POW:LIM?`, `APPL <V>[,<A>]`, `APPL?`, `VOLT:PROT <V>`, `VOLT:PROT?`, `CURR:PROT <A>`, `CURR:PROT?`
 - **Measurements & Fast ATE Snapshots:** `MEAS:VOLT?`, `MEAS:CURR?`, `MEAS:POW?`, `MEAS:ALL?`, `MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?`, `STAT:QUES:COND?`
 - **Guarded Calibration (`PIN = 2342`):**
   - `CAL:SEC:STAT?` / `CAL:SEC:STAT OFF,2342` / `CAL:SEC:STAT ON`
   - `CAL:RAW?` -> `v_os16,i_os16,v_act_raw,i_signed_raw,v_set_raw,i_set_raw`
   - `CAL:COEF? <VSET|ISET|VACT|IACT>` -> `gain,offset,<USER|FACT>`
   - `CAL:COEF <VSET|ISET|VACT|IACT>,<gain>,<offset>`
+  - `CAL:QUAD?` / `CAL:QUAD <k2_vset>,<k2_vact>` (`[-500..+500]` symmetric quadratic bow trim)
   - `CAL:SAVE` (persists to wear-leveled Sector 15 NVM)
   - `CAL:DEF` (resets selected channel to factory EEPROM coefficients and saves)
-- **Diagnostics:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?`, `DIAG:RISER:PWM <10|12|13|14>`
+- **Diagnostics:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?`, `DIAG:RISER:PWM <10|12|13|14>`, `DIAG:RISER:FAULT <OFF|OPP|OTP,<raw>>` (PIN-guarded except `OFF`)
 
 ---
 

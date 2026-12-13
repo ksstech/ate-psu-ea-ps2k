@@ -7,7 +7,7 @@
 const uint32_t OscRateIn = 12000000;
 const uint32_t ExtRateIn = 0;
 
-#define RISER_OPEN_FW_VER 503U   // 0x01F7 = OpenRiser v5.03 (WWDT + atomic ISR + AD0/AD6 + quadratic V trim)
+#define RISER_OPEN_FW_VER 504U   // 0x01F8 = OpenRiser v5.04 (slew-rate + soft power limit + fault-inj test)
 
 // Status bits (exact match with stock V4.06 0x17 frame)
 #define RSTAT_OUT_ON      (1U << 0)
@@ -33,6 +33,12 @@ static volatile int16_t s_k2_vset = 0; // Symmetric quadratic mid-scale bow trim
 static volatile int16_t s_k2_vact = 0;
 static int16_t          s_k2_vset_w = 0;
 static int16_t          s_k2_vact_w = 0;
+static volatile uint16_t s_v_slew_cps = 0; // 0=instant, else raw V counts/sec (1..65535)
+static volatile uint16_t s_p_soft     = 0; // 0=off, else soft power cap raw (1..4762; 3968=100W)
+static volatile uint16_t s_inj_flags  = 0; // Guarded test injection: bit0=OPP, bit1=OTP
+static volatile uint16_t s_inj_temp   = 0; // Synthetic temp_cal when bit1 set
+static uint32_t          s_v_ramp_m   = 0; // Slew accumulator in milli-counts (raw * 1000)
+static uint32_t          s_i_pcap_q8  = 0; // IIR-damped power-foldback current cap (raw << 8)
 
 static volatile uint32_t s_ms         = 0;
 static volatile uint32_t s_last_rx_ms = 0;
@@ -358,6 +364,20 @@ static void handle_frame(void) {
                 resp[rlen++] = (uint8_t)(ka >> 8); resp[rlen++] = (uint8_t)(ka & 0xFF);
                 break;
             }
+            case 0x1F: // Voltage slew-rate limit (raw counts/sec, 0=instant)
+                resp[rlen++] = (uint8_t)(s_v_slew_cps >> 8);
+                resp[rlen++] = (uint8_t)(s_v_slew_cps & 0xFF);
+                break;
+            case 0x20: // Soft constant-power envelope (raw power units, 0=off)
+                resp[rlen++] = (uint8_t)(s_p_soft >> 8);
+                resp[rlen++] = (uint8_t)(s_p_soft & 0xFF);
+                break;
+            case 0x21: // Guarded fault-injection test state [flags, inj_temp]
+                resp[rlen++] = (uint8_t)(s_inj_flags >> 8);
+                resp[rlen++] = (uint8_t)(s_inj_flags & 0xFF);
+                resp[rlen++] = (uint8_t)(s_inj_temp >> 8);
+                resp[rlen++] = (uint8_t)(s_inj_temp & 0xFF);
+                break;
             default:
                 resp[rlen++] = 0; resp[rlen++] = 0;
                 break;
@@ -375,6 +395,10 @@ static void handle_frame(void) {
                 s_cal = s_factory_cal;
                 s_k2_vset = 0;
                 s_k2_vact = 0;
+            } else if (obj == 0x1F) {
+                s_v_slew_cps = val;
+            } else if (obj == 0x20 && val <= 4762U) {
+                s_p_soft = val;
             }
             resp[rlen++] = (uint8_t)(val >> 8);
             resp[rlen++] = (uint8_t)(val & 0xFF);
@@ -385,6 +409,10 @@ static void handle_frame(void) {
                 s_k2_vset = ks;
                 s_k2_vact = ka;
             }
+            resp[rlen++] = 0;
+        } else if (len == 6U && obj == 0x21U) { // SET 4-byte guarded fault-injection test
+            s_inj_flags = (uint16_t)((s_rxbuf[2] << 8) | s_rxbuf[3]);
+            s_inj_temp  = (uint16_t)((s_rxbuf[4] << 8) | s_rxbuf[5]);
             resp[rlen++] = 0;
         } else if (len == 10U && obj >= 0x0CU && obj <= 0x13U) { // SET 8-byte RAM cal
             uint8_t idx = (uint8_t)(obj - 0x0CU);
@@ -429,19 +457,34 @@ void UART_IRQHandler(void) {
 static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i, int32_t i_sgn, uint16_t temp) {
     // Atomic snapshot of ISR-written control inputs
     __disable_irq();
-    uint16_t v_set   = s_v_set;
-    uint16_t i_set   = s_i_set;
-    uint16_t ovp     = s_ovp;
-    uint16_t ocp     = s_ocp;
-    bool     out_req = s_out_req;
-    bool     ack_req = s_ack_req;
-    bool     seen    = s_comm_seen;
-    uint32_t last_rx = s_last_rx_ms;
-    s_ack_req        = false;
+    uint16_t v_set      = s_v_set;
+    uint16_t i_set      = s_i_set;
+    uint16_t ovp        = s_ovp;
+    uint16_t ocp        = s_ocp;
+    uint16_t v_slew_cps = s_v_slew_cps;
+    uint16_t p_soft     = s_p_soft;
+    uint16_t inj_flags  = s_inj_flags;
+    uint16_t inj_temp   = s_inj_temp;
+    bool     out_req    = s_out_req;
+    bool     ack_req    = s_ack_req;
+    bool     seen       = s_comm_seen;
+    uint32_t last_rx    = s_last_rx_ms;
+    s_ack_req           = false;
     __enable_irq();
 
+    bool comm_alive = seen && ((uint32_t)(s_ms - last_rx) < COMM_TIMEOUT_MS);
+    if (!comm_alive && inj_flags != 0) {
+        inj_flags = 0;
+        __disable_irq();
+        s_inj_flags = 0;
+        __enable_irq();
+    }
+
     uint8_t st = s_status;
+    uint16_t pmax = s_id.max_out_power ? s_id.max_out_power : 4762U;
     uint16_t p = (uint16_t)(((uint32_t)v * (uint32_t)i) >> 16);
+    if (inj_flags & 1U) p = (uint16_t)(pmax + 100U); // Guarded OPP test injection
+    if (inj_flags & 2U) temp = inj_temp;             // Guarded OTP/thermal test injection
     bool tripped = false;
 
     // 1. OVP (active EVEN when output is OFF - exact match to stock V4.06 0x18B8)
@@ -455,7 +498,6 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
         tripped = true;
     }
     // 3. OPP (500 ms debounce against EEPROM max_out_power)
-    uint16_t pmax = s_id.max_out_power ? s_id.max_out_power : 4762U;
     if (p > pmax) {
         if (s_opp_cnt < OPP_DEBOUNCE_MS) s_opp_cnt = (uint16_t)(s_opp_cnt + dt_ms);
         if (s_opp_cnt >= OPP_DEBOUNCE_MS) {
@@ -503,17 +545,52 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
     }
 
     // 7. Comms watchdog (fail-safe OFF if front stops polling > 1.5s)
-    bool comm_alive = seen && ((uint32_t)(s_ms - last_rx) < COMM_TIMEOUT_MS);
-    bool want_on    = out_req && comm_alive && ((st & RSTAT_ALARM_MASK) == 0);
+    bool prev_on = (st & RSTAT_OUT_ON) != 0;
+    bool want_on = out_req && comm_alive && ((st & RSTAT_ALARM_MASK) == 0);
     // Hardware zero-volt gate (exact stock V4.06 0x1F4E: PIO0_17 disabled if V_set == 0)
     output_hw_enable(want_on && (v_set > 0));
     if (want_on) st |= RSTAT_OUT_ON;
     else         st &= (uint8_t)~RSTAT_OUT_ON;
 
+    // 7b. Programmable voltage slew-rate soft-start (bypassed immediately on OFF/alarm)
+    uint16_t v_eff = v_set;
+    if (!want_on) {
+        s_v_ramp_m = 0;
+    } else if (v_slew_cps == 0) {
+        s_v_ramp_m = (uint32_t)v_set * 1000UL;
+    } else {
+        uint32_t tgt_m  = (uint32_t)v_set * 1000UL;
+        uint32_t step_m = (uint32_t)v_slew_cps * dt_ms;
+        if (s_v_ramp_m + step_m < tgt_m)      s_v_ramp_m += step_m;
+        else if (s_v_ramp_m > tgt_m + step_m) s_v_ramp_m -= step_m;
+        else                                  s_v_ramp_m  = tgt_m;
+        v_eff = (uint16_t)((s_v_ramp_m + 500UL) / 1000UL);
+    }
+
+    // 7c. Soft constant-power foldback (critically damped shift-3 IIR, unconditionally stable)
+    uint16_t i_eff = i_set;
+    if (want_on && p_soft > 0) {
+        uint32_t i_cap = (v > 0) ? (((uint32_t)p_soft << 16) / (uint32_t)v) : (uint32_t)i_set;
+        if (i_cap > (uint32_t)i_set) i_cap = (uint32_t)i_set;
+        if (!prev_on) {
+            uint16_t v0 = (v_eff > 32U) ? v_eff : v_set;
+            uint32_t i0 = (v0 > 0) ? (((uint32_t)p_soft << 16) / (uint32_t)v0) : (uint32_t)i_set;
+            if (i0 > (uint32_t)i_set) i0 = (uint32_t)i_set;
+            s_i_pcap_q8 = i0 << 8;
+        } else {
+            int32_t diff = (int32_t)(i_cap << 8) - (int32_t)s_i_pcap_q8;
+            s_i_pcap_q8 = (uint32_t)((int32_t)s_i_pcap_q8 + (diff >> 3));
+        }
+        uint16_t i_filt = (uint16_t)((s_i_pcap_q8 + 128UL) >> 8);
+        if (i_filt < i_eff) i_eff = i_filt;
+    } else {
+        s_i_pcap_q8 = (uint32_t)i_set << 8;
+    }
+
     // 8. CC/CV hysteresis (1% = 256-count deadband, exact stock V4.06 0x13BC)
     if (want_on) {
-        int32_t dv = (int32_t)v_set - (int32_t)v;
-        int32_t di = (int32_t)i_set - (int32_t)i;
+        int32_t dv = (int32_t)v_eff - (int32_t)v;
+        int32_t di = (int32_t)i_eff - (int32_t)i;
         if (di > 256 || di > dv)      s_cc_mode = false;
         else if (dv > 256 && dv > di) s_cc_mode = true;
     } else {
@@ -532,7 +609,7 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
     s_therm_pwm = therm_pwm;
     __enable_irq();
 
-    pwm_update_all(v_set, i_set, therm_pwm);
+    pwm_update_all(v_eff, i_eff, therm_pwm);
 }
 
 int main(void) {

@@ -102,12 +102,16 @@ bool riser_get_obj(uint8_t ch, uint8_t obj, uint8_t *payload, uint32_t max_len, 
     return false;
 }
 
-static bool riser_get_u16(uint8_t ch, uint8_t obj, uint16_t *out) {
+bool riser_get_u16_obj(uint8_t ch, uint8_t obj, uint16_t *out) {
     uint8_t p[4];
     uint32_t n = 0;
     if (!riser_get_obj(ch, obj, p, sizeof(p), &n) || n < 2U) return false;
     *out = (uint16_t)((p[0] << 8) | p[1]);
     return true;
+}
+
+static bool riser_get_u16(uint8_t ch, uint8_t obj, uint16_t *out) {
+    return riser_get_u16_obj(ch, obj, out);
 }
 
 bool riser_set_u16_obj(uint8_t ch, uint8_t obj, uint16_t val) {
@@ -201,12 +205,10 @@ bool riser_get_quad(uint8_t ch, int16_t *k2_vset, int16_t *k2_vact) {
     return true;
 }
 
-bool riser_set_quad(uint8_t ch, int16_t k2_vset, int16_t k2_vact) {
-    if (ch > 1 || g_ch[ch].riser_fw < 503U) return false;
-    if (k2_vset < -500 || k2_vset > 500 || k2_vact < -500 || k2_vact > 500) return false;
+static bool riser_set_2u16_obj(uint8_t ch, uint8_t obj, uint16_t a, uint16_t b) {
+    if (ch > 1) return false;
     LPC_USART_T *u = riser_uart(ch);
-    uint16_t ks = (uint16_t)k2_vset, ka = (uint16_t)k2_vact;
-    uint8_t tx[7] = { 0x86, 0x1E, (uint8_t)(ks >> 8), (uint8_t)ks, (uint8_t)(ka >> 8), (uint8_t)ka, 0 };
+    uint8_t tx[7] = { 0x86, obj, (uint8_t)(a >> 8), (uint8_t)a, (uint8_t)(b >> 8), (uint8_t)b, 0 };
     tx[6] = sum8(tx, 6);
     uart_flush(ch);
     Chip_UART_SendBlocking(u, tx, 7);
@@ -214,14 +216,25 @@ bool riser_set_quad(uint8_t ch, int16_t k2_vset, int16_t k2_vact) {
     uint32_t n = 0, expect = 0;
     uint32_t t0 = millis();
     while ((uint32_t)(millis() - t0) < 25U) {
-        uint8_t b;
-        if (Chip_UART_Read(u, &b, 1) == 1) {
-            if (n < sizeof(rx)) rx[n++] = b;
+        uint8_t byte;
+        if (Chip_UART_Read(u, &byte, 1) == 1) {
+            if (n < sizeof(rx)) rx[n++] = byte;
             if (n == 1 && (rx[0] & 0xF0) == 0x80) expect = (uint32_t)(rx[0] & 0x0F) + 1U;
             if (expect && n >= expect) break;
         }
     }
     return (expect >= 3U && n >= expect && sum8(rx, expect - 1U) == rx[expect - 1U]);
+}
+
+bool riser_set_quad(uint8_t ch, int16_t k2_vset, int16_t k2_vact) {
+    if (ch > 1 || g_ch[ch].riser_fw < 503U) return false;
+    if (k2_vset < -500 || k2_vset > 500 || k2_vact < -500 || k2_vact > 500) return false;
+    return riser_set_2u16_obj(ch, 0x1E, (uint16_t)k2_vset, (uint16_t)k2_vact);
+}
+
+bool riser_set_fault_inj(uint8_t ch, uint16_t flags, uint16_t temp_raw) {
+    if (ch > 1 || g_ch[ch].riser_fw < 504U) return false;
+    return riser_set_2u16_obj(ch, 0x21, flags, temp_raw);
 }
 
 bool riser_reset_factory_cal(uint8_t ch) {

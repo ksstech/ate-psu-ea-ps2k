@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR "0.4.2-ate"
+#define FW_VERSION_STR "0.4.3-r3"
 #define FWUP_TOKEN     "A55A1234"
 #define CAL_SEC_PIN    "2342"
 
@@ -268,6 +268,11 @@ static void exec_one(char *cmd) {
             g_ch[ch].i_set_raw = 2560; // 10% Inom
             psu_set_ovp_raw(ch, PSU_RAW_MAX_PROT);
             psu_set_ocp_raw(ch, PSU_RAW_MAX_PROT);
+            if (g_ch[ch].riser_fw >= 504U) {
+                riser_set_u16_obj(ch, 0x1F, 0);
+                riser_set_u16_obj(ch, 0x20, 0);
+                riser_set_fault_inj(ch, 0, 0);
+            }
             psu_ack_alarms(ch);
         }
         s_sel_ch = 0;
@@ -454,6 +459,45 @@ static void exec_one(char *cmd) {
         if (ma < 0 || (uint32_t)ma > max_ocp) { err_push(-222); return; }
         g_remote = true;
         psu_set_ocp_raw(s_sel_ch, psu_ma_to_raw((uint32_t)ma, PSU_RAW_MAX_PROT));
+        return;
+    }
+
+    if (ieq(cmd, "VOLT:SLEW?") || ieq(cmd, "SOUR:VOLT:SLEW?")) {
+        uint16_t cps = 0;
+        if (g_ch[s_sel_ch].riser_fw < 504U || !riser_get_u16_obj(s_sel_ch, 0x1F, &cps)) { err_push(-200); return; }
+        uint32_t mv_s = (uint32_t)(((uint64_t)cps * g_psu_id.nom_mv + 12800ULL) / 25600ULL);
+        put_milli(mv_s); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "VOLT:SLEW") || ieq(cmd, "SOUR:VOLT:SLEW")) {
+        int32_t mv_s = 0;
+        if (!parse_milli(arg, &mv_s)) { err_push(-100); return; }
+        if (mv_s < 0 || mv_s > 100000) { err_push(-222); return; }
+        if (g_ch[s_sel_ch].riser_fw < 504U) { err_push(-200); return; }
+        uint32_t cps = (uint32_t)(((uint64_t)mv_s * 25600ULL + (g_psu_id.nom_mv / 2U)) / g_psu_id.nom_mv);
+        if (mv_s > 0 && cps == 0) cps = 1;
+        if (cps > 65535U) cps = 65535U;
+        if (!riser_set_u16_obj(s_sel_ch, 0x1F, (uint16_t)cps)) { err_push(-200); return; }
+        return;
+    }
+    if (ieq(cmd, "POW:LIM?") || ieq(cmd, "SOUR:POW:LIM?")) {
+        uint16_t praw = 0;
+        if (g_ch[s_sel_ch].riser_fw < 504U || !riser_get_u16_obj(s_sel_ch, 0x20, &praw)) { err_push(-200); return; }
+        uint32_t p_full_mw = (uint32_t)(((uint64_t)g_psu_id.nom_mv * g_psu_id.nom_ma) / 1000ULL);
+        uint32_t mw = (uint32_t)(((uint64_t)praw * p_full_mw + 5000ULL) / 10000ULL);
+        put_milli(mw); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "POW:LIM") || ieq(cmd, "SOUR:POW:LIM")) {
+        int32_t mw = 0;
+        if (!parse_milli(arg, &mw)) { err_push(-100); return; }
+        if (mw < 0 || (uint32_t)mw > g_psu_id.nom_mw) { err_push(-222); return; }
+        if (g_ch[s_sel_ch].riser_fw < 504U) { err_push(-200); return; }
+        uint32_t p_full_mw = (uint32_t)(((uint64_t)g_psu_id.nom_mv * g_psu_id.nom_ma) / 1000ULL);
+        uint32_t praw = (uint32_t)(((uint64_t)mw * 10000ULL + (p_full_mw / 2U)) / p_full_mw);
+        if (mw > 0 && praw == 0) praw = 1;
+        if (praw > 4762U) praw = 4762U;
+        if (!riser_set_u16_obj(s_sel_ch, 0x20, (uint16_t)praw)) { err_push(-200); return; }
         return;
     }
 
@@ -699,6 +743,28 @@ static void exec_one(char *cmd) {
             usb_cdc_puts("\r\n");
         }
         usb_cdc_puts("OK\r\n");
+        return;
+    }
+    if (ieq(cmd, "DIAG:RISER:FAULT")) {
+        if (ieq(arg, "OFF")) {
+            if (!riser_set_fault_inj(s_sel_ch, 0, 0)) err_push(-200);
+            return;
+        }
+        if (s_cal_locked) { err_push(-200); return; }
+        if (ieq(arg, "OPP")) {
+            if (!riser_set_fault_inj(s_sel_ch, 1U, 0)) err_push(-200);
+            return;
+        }
+        char *c1 = strchr(arg, ',');
+        if (c1) {
+            *c1++ = '\0';
+            int32_t tv = 0;
+            if (ieq(arg, "OTP") && parse_i32_dec(c1, &tv) && tv >= 0 && tv <= 65535) {
+                if (!riser_set_fault_inj(s_sel_ch, 2U, (uint16_t)tv)) err_push(-200);
+                return;
+            }
+        }
+        err_push(-100);
         return;
     }
     if (ieq(cmd, "DIAG:RISER:PWM")) {
