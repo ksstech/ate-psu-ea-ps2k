@@ -179,14 +179,27 @@ def main() -> int:
             print(f"CH{args.channel} restored to factory EEPROM calibration.")
             return 0
 
-        # 1. Reset target channel to factory coefficients so baseline is repeatable
+        # 1. Preserve existing USER current calibration (ISET/IACT) before resetting V baseline
+        p.write(f"INST:NSEL {args.channel}")
+        saved_iset = read_cal_coef(p, "ISET")
+        saved_iact = read_cal_coef(p, "IACT")
+
+        # Reset target channel to factory coefficients so VSET/VACT/k2 baseline is repeatable
         p.write(f"INST:NSEL {args.channel};CAL:SEC:STAT OFF,{CAL_PIN};CAL:DEF")
         p.check_no_err("reset baseline")
+        if saved_iset[2] == "USER":
+            p.write(f"CAL:COEF ISET,{saved_iset[0]},{saved_iset[1]}")
+            p.check_no_err("restore ISET")
+        if saved_iact[2] == "USER":
+            p.write(f"CAL:COEF IACT,{saved_iact[0]},{saved_iact[1]}")
+            p.check_no_err("restore IACT")
         time.sleep(0.2)
         g0_vset, o0_vset, src_s = read_cal_coef(p, "VSET")
         g0_vact, o0_vact, src_a = read_cal_coef(p, "VACT")
         print(f"Before CH{args.channel} VSET: gain={g0_vset} off={o0_vset} ({src_s})")
         print(f"Before CH{args.channel} VACT: gain={g0_vact} off={o0_vact} ({src_a})")
+        if saved_iset[2] == "USER" or saved_iact[2] == "USER":
+            print(f"Preserved CH{args.channel} current cal: ISET={saved_iset}, IACT={saved_iact}")
 
         # 2. Capture calibration data points (7 points for quadratic, 5 for linear)
         cal_pts = [1.0, 5.0, 10.0, 20.0, 30.0, 36.0, 41.0] if args.quadratic else [2.0, 10.0, 20.0, 30.0, 40.0]
@@ -318,10 +331,21 @@ def main() -> int:
             p.write(f"INST:NSEL {args.channel}")
             cg_s, co_s, cs_s = read_cal_coef(p, "VSET")
             cg_a, co_a, cs_a = read_cal_coef(p, "VACT")
+            cg_is, co_is, cs_is = read_cal_coef(p, "ISET")
+            cg_ia, co_ia, cs_ia = read_cal_coef(p, "IACT")
+            cquad = p.query("CAL:QUAD?") if args.quadratic else "0,0"
             print(f"  Post-cold-boot CH{args.channel} VSET: {cg_s},{co_s},{cs_s}")
             print(f"  Post-cold-boot CH{args.channel} VACT: {cg_a},{co_a},{cs_a}")
+            print(f"  Post-cold-boot CH{args.channel} QUAD: {cquad}")
+            print(f"  Post-cold-boot CH{args.channel} ISET: {cg_is},{co_is},{cs_is} | IACT: {cg_ia},{co_ia},{cs_ia}")
             assert (cg_s, co_s, cs_s) == (new_g_vset, new_o_vset, "USER"), "VSET did not persist!"
             assert (cg_a, co_a, cs_a) == (new_g_vact, new_o_vact, "USER"), "VACT did not persist!"
+            if args.quadratic:
+                assert cquad == f"{new_k2_vset},{new_k2_vact}", f"QUAD did not persist: {cquad}"
+            if saved_iset[2] == "USER":
+                assert (cg_is, co_is, cs_is) == saved_iset, "Preserved ISET lost!"
+            if saved_iact[2] == "USER":
+                assert (cg_ia, co_ia, cs_ia) == saved_iact, "Preserved IACT lost!"
             # Quick 10 V spot-check on Keysight 34465A after cold boot
             p.write(f"INST:NSEL {args.channel};CURR 0.500;VOLT 10.000;OUTP ON")
             time.sleep(1.0)

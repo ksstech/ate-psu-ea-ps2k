@@ -13,9 +13,14 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
   - Added `VOLT:SLEW` / `VOLT:SLEW?`, `POW:LIM` / `POW:LIM?`, and PIN-guarded `DIAG:RISER:FAULT <OFF|OPP|OTP,<raw>>`; cleared all three in `*RST`.
 - **Automated Phase R3 Verification Suite (`tools/test_riser_r3.py`, `docs/stage3-bench-verification.md`):**
   - Passed 100% live on bench: `5.0 V/s` up/down slew + instant OFF bypass on open CH2, closed-loop `0.504 W` foldback on CH1 `10 A` DCI (`DMM_I = 2.6941 A`, `p-p = 2.76 mA`, `P = 0.504 W`, restoring to `4.0001 A` / `+0.06 mA` on `POW:LIM 0`), exact `500 ms` OPP debounce & live clear gate, exact OTP `0x3300`/`0x3A00` hysteresis & `tpwm` (`26880` / `45056`), and Shelly cold power-cycle (`fw=504`, `rxerr=0`, 8/8 `USER` calibrations intact).
+- **Dual-Channel Quadratic Voltage Calibration (`tools/cal_voltage_dmm.py`):**
+  - Updated `tools/cal_voltage_dmm.py` to preserve existing `USER` `ISET`/`IACT` coefficients across `CAL:DEF` baseline reset and verify `CAL:QUAD` + preserved current coefficients after Shelly cold boot.
+  - Calibrated both channels on Keysight `34465A` (`0.5–42 V`, persisted in Sector 15 `slot=15 seq=16 crc=0xCCD85CFE`, cold-boot verified):
+    - **CH1:** `VSET=36215,+432`, `VACT=59672,-187`, `QUAD=+19,-27` → `Max |Set Err| = 4.68 mV` (`0.011% FS`, down from `19.7 mV`), `Max |Meas Err| = 9.98 mV`.
+    - **CH2:** `VSET=36158,+409`, `VACT=59701,-163`, `QUAD=+19,-7` → `Max |Set Err| = 8.94 mV` (`0.021% FS`, down from `21.9 mV`), `Max |Meas Err| = 13.58 mV`.
 - **Files Added / Updated:**
   - `firmware/riser/main.c`, `firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`
-  - `tools/test_riser_r3.py`, `docs/stage3-bench-verification.md`
+  - `tools/test_riser_r3.py`, `tools/cal_voltage_dmm.py`, `docs/stage3-bench-verification.md`
 
 ## 0.0.15 - 2026-12-13 (Phase R2 OpenRiser v5.03: quadratic mid-scale voltage bow trim, NVM persistence & --quadratic solver)
 
