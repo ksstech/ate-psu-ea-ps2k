@@ -2,6 +2,23 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.18 - 2026-12-13 (Production release: Front 0.5.1 + OpenRiser v5.05, Option A zero suppression, NVM boot restore, SYST:FW:VER?, 180 Hz peak latch & Flash-boot CH1 cal)
+
+- **`OpenRiser v5.05` (`firmware/riser/main.c`, `5,888 / 32,768` B, `26,880` B free, `CRP@0x2FC=0xFFFFFFFF`, `CRC32=0x21D5CC1B`):**
+  - **T2.7 (`OBJ 0x22`):** Captured prior `LPC_WWDT` timeout flag (`WWDT_WDMOD_WDTOF` | `SYSRSTSTAT` bit 2) at boot before arming WWDT (`wdt=0|1` in `DIAG:RISER?`, clearable via `SET 0x22 = 0`).
+  - **T2.8 (`OBJ 0x23`):** Added `180 Hz` (`5.5 ms`) race-free `V_min` / `I_peak` latch (arms fresh on `OFF->ON`, remains latched after `OFF`/fault trip, non-destructive `GET 0x23`, explicit clear via `SET 0x23 = 0` guarded against mid-pass ISR races).
+- **`Front 0.5.1` (`firmware/app/{nvm_store.h,riser_link.{h,c},scpi.c,main.c}`, `29,492 / 36,864` B, `7,372` B free, `CRC32=0x0D1BCBA2`):**
+  - **T1.1 (Option A Plain):** Added shared `psu_meas_v_raw()` applying identical `< 20 mV` OFF-only zero suppression to CH1 & CH2 across LCD, `MEAS:VOLT?`, `MEAS:POW?`, `MEAS:ALL?`, `MEAS:BOTH?`, and `MEAS:STAT:BOTH?`, while leaving `CAL:RAW?` and `>= 20 mV` real discharge/back-feed voltages un-suppressed.
+  - **T1.2 / T1.5 / T1.6 (Stock-Compatible Sector 15 Persistence):** Carved `v_slew_cps[2]` and `p_soft_raw[2]` out of zero-filled `nvm_record_t.pad[]` (100% backward-compatible `sizeof == 256`), auto-restored saved settings at boot inside `riser_link_init()` (always outputs OFF; fixes stale riser-EEPROM `1.300 A` OCP on cold boot), and added front-panel long-press `PRESET >= 1.5 s` save (`psu_nvm_save_settings()`, `"SAUEd   "` LCD banner, restores pre-hold `PRESET` state, guarded against power-on held-key triggers).
+  - **T1.3 & Multi-MCU Version Query:** Added `SYST:FW:VER?` (`0.5.1,5.05,5.05,0.2.0` covering Front, CH1, CH2, and `0xB000` updater), `OUTP:ALL` / `OUTP:ALL?`, `MEAS:TEMP?`, `MEAS:VOLT:MIN?`, `MEAS:CURR:PEAK?`, `MEAS:PEAK?`, and `MEAS:PEAK:CLE`.
+  - **T1.4 (HMI Polish):** Updated boot splash to `"OPEn 0-5"` / `"rEAdY   "` and added `"OPP trIP"` LCD text when `RSTAT_OPP` is latched.
+- **Flash-Boot CH1 Quadratic Calibration & Full Release Verification (`tools/test_release_051.py`, `tools/hil_test.py`):**
+  - Re-calibrated Flash-booted CH1 on Keysight `34465A`: `VSET=36153,+445,k2=+19`, `VACT=59738,-183,k2=-29` (`Max |Set Err| = 6.01 mV`, `2–42 V <= 2.13 mV`, `Max |Meas Err| = 8.03 mV`, cold-boot `10 V = 9.999850 V`).
+  - Flashed all 3 MCUs in one `0xB000` `v0.2.0` session (`25 s` total) and passed 100% of `tools/test_release_051.py` (including Shelly cold-boot NVM restore) and legacy `tools/hil_test.py --allow-hv` (`Max |Set Err| = 4.04 mV`, live `5.0 V` OVP trip/clear).
+- **Files Added / Updated:**
+  - `firmware/riser/main.c`, `firmware/app/nvm_store.h`, `firmware/app/riser_link.{h,c}`, `firmware/app/scpi.c`, `firmware/app/main.c`
+  - `tools/test_release_051.py`, `README.md`, `docs/stage3-bench-verification.md`
+
 ## 0.0.17 - 2026-12-13 (Phases R4–R5: permanent LPC1315 Flash persistence, combined 0xB000 updater v0.2.0 & slim front 0.5.0)
 
 - **Flash-Linked `OpenRiser v5.04` (`firmware/riser/lpc1315_flash.ld`, `startup_riser.c`, `CMakeLists.txt`, `tools/patch_lpc1315_flash.py`):**

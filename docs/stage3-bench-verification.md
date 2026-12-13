@@ -1,29 +1,29 @@
 # Stage 3 Implementation & Live Bench Verification Report
 
 **Target Unit:** EA Elektro-Automatik `PS 2342-06B` (Art. `39200120`, S/N `2818700657`, Dual `0–42 V / 6 A / 100 W`)  
-**Firmware Version:** `EA-Open,PS 2342-06B,2818700657,0.4.2-ate` (Front `LPC1752`) + `OpenRiser v5.01` (`fw=501`, RAM-booted on both `LPC1315` risers)  
-**Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`, wired to `OUT1`) and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
+**Firmware Versions (`SYST:FW:VER?`):** `0.5.1,5.05,5.05,0.2.0` — Front `0.5.1` (`LPC1752`), CH1 & CH2 `OpenRiser v5.05` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.0` (`0xB000`)  
+**Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`) and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
 
 ---
 
 ## 1. Architecture & Flash Memory Map
 
-All three MCUs remain 100% reversible to stock (`V3.02` + `V4.06`): factory bootloader (`0x0000..0x1FFF`), `FLASH_CAL` (`0xE000..0xEFFF`), and both risers' internal Flash and EEPROM are **never erased or written**.
+All three MCUs remain 100% reversible to stock (`V3.02` + `V4.06`): factory front bootloader (`0x0000..0x1FFF`), front `FLASH_CAL` (`0xE000..0xEFFF`), and both risers' internal EEPROM (`0x00..0x7F`) are **never erased or written**. Every riser Flash image enforces **`NO CRP` (`0x02FC = 0xFFFFFFFF`)** at four independent layers (linker script, post-build patcher, host flasher, and `0xB000` updater firmware).
 
 | MCU / Region | Address | Size | Used | Free | Role |
 |---|---|---:|---:|---:|---|
 | Front `LPC1752` Bootloader (S0–S1) | `0x0000..0x1FFF` | `8,192` B | `7,776` B | — | **Stock `PS2000T` USB MSC (untouched, read-only)** |
-| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`30,656` B** | **`6,208` B** | Bare-metal SCPI-99 + ATE fast queries + embedded `riser_open.bin` |
-| Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | `9,764` B | `2,524` B | Hands-free USB CDC IAP updater (`UPD1` magic, S2–S10 only) |
+| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`29,492` B** | **`7,372` B** | Slim Flash-boot SCPI-99 + ATE fast queries + HMI (`0.5.1`) |
+| Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | **`11,968` B** | **`320` B** | Combined Front + selective CH1/CH2 Riser ISP updater (`0.2.0`, `UPD1`) |
 | Front `LPC1752` Factory Cal (S14) | `0xE000..0xEFFF` | `4,096` B | `288` B | — | **Stock `FLASH_CAL` (untouched, read-only)** |
-| Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 user settings (`*SAV`/`*RCL`) + `CAL` overlays |
-| Riser `LPC1315` RAM-Boot (`CH1` & `CH2`) | `0x10000300..0x10001FDF` | `7,392` B | **`4,004` B** | `3,388` B | Custom `OpenRiser v5.01` loaded at boot via UART ISP |
+| Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 persistent settings (`*SAV`/`*RCL`, long-press `PRESET`) + `CAL`/`QUAD` overlays |
+| Riser `LPC1315` Flash (`CH1` & `CH2`, S0–S7) | `0x0000..0x7FFF` | `32,768` B | **`5,888` B** | **`26,880` B** | Permanent `OpenRiser v5.05` (`NO CRP`, `< 360 ms` cold boot) |
 
 ### Safety & Recovery Guarantees
 - **Front-panel Watchdog & Crash Auto-Recovery:** `4.0 s` `LPC_WWDT` + `HardFault`/boot-fail counter automatically drops into the `0xB000` Resident Updater if an application ever faults or fails to run `>= 2 s`.
-- **Riser ISP Auto-Fallback:** If UART ISP RAM-boot fails on either channel (`err_stage != 0`), the front MCU automatically falls back to booting stock `V4.06` from internal riser Flash.
+- **Riser Hardware Watchdog (`250 ms` `LPC_WWDT`) + `WDTOF` Flag:** Forces safe hardware reset (`PIO0_17` HIGH / output OFF) on any lockup and surfaces `wdt=1` in `DIAG:RISER?` if a watchdog timeout ever occurred.
 - **Preserved Stock Power-Stage Protections (`firmware/riser/main.c`):** OVP (including output-OFF back-feed), OCP, `500 ms` OPP (`120 W`), hysteresis OTP (`< 0x3300` trip / `> 0x3A00` clear), **`PIO0_13` piecewise-linear thermal PWM curve (`0x1C50`)**, `PIO0_8` aux PWM (`OBJ 0F`), `V_set == 0` hardware output disable (`PIO0_17`), live-condition alarm-ack gate, and `1.5 s` comms watchdog.
-- **1-Step Stock Rollback:** Hold `CH1 ON/OFF` + `CH1 PRESET` during power-on to enter stock `PS2000T` USB MSC and copy `backups/ps2342-06b_v3.02_stock.bin` as `firmware.bin`, or run `python tools/flash_front.py backups/ps2342-06b_v3.02_stock.bin`.
+- **1-Step Stock Rollback:** Run `tools/flash_riser.py --ch 2 --no-reboot backups/riser_ch2_flash_32k.bin`, `--ch 1 --no-reboot backups/riser_ch1_flash_32k.bin`, and `tools/flash_front.py backups/ps2342-06b_v3.02_stock.bin` (or hold `CH1 ON/OFF` + `CH1 PRESET` on power-on for stock `PS2000T` USB MSC).
 
 ---
 
@@ -145,26 +145,35 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
   - **Both risers permanent:** Re-flashed CH2 (`3.75 s`) and flashed CH1 (`3.75 s`) to `OpenRiser v5.04` (`CRC32=0xC9625BE3` on both); Shelly cold power-cycle verified `0.5.0` + both CH1 & CH2 `fw=504 ram=0 err=0 rxerr=0`.
   - **RAM-boot vs. Flash-boot `~0.15%` electrical shift finding:** Switching from ROM-ISP RAM-boot to direct internal Flash-boot shifted `VDD_MCU` by `~+0.15%` (`AD6 lp`: `50321 -> 50280`, matching stock `V4.06` Flash operating point; stable within `±1` count across Flash cold boots). Re-calibrated Flash-booted CH2 on Keysight `34465A` (`VSET=36080,+422,k2=+19`, `VACT=59798,-160,k2=-8`, Sector 15 wraparound `slot=1 seq=18 crc=0x7CEBE12C`): **`Max |Set Err| = 7.78 mV` (`10.000 V -> 9.999985 V` cold / `9.99899 V` warm, `30.000 V -> 30.00025 V`, `42.000 V -> 42.00302 V`)**, **`Max |Meas Err| = 16.77 mV`**.
   - Verified live `5 V/s` slew soft-start on Keysight `34465A` (`t~0.8 s = 3.716 V`, settled `9.99775 V`) and Flash-booted CH1 `500 ms` OPP debounce + OTP `0x3300`/`0x3A00` hysteresis + `tpwm = 45056` (`rxok=2156 rxerr=0`).
-  - *Note:* Re-run `tools/cal_voltage_dmm.py --channel 1 --quadratic --cold-verify` when `OUT1` is next connected to `V/Ω` so CH1 voltage coefficients also reflect the permanent Flash-boot operating point (and optionally zero-check `IACT` if desired).
+  - **Flash-Boot CH1 Quadratic Calibration Completed (`tools/cal_voltage_dmm.py --channel 1 --quadratic --cold-verify`):** `VSET=36153,+445,k2=+19`, `VACT=59738,-183,k2=-29` (`slot=3 seq=20`, `ISET`/`IACT` preserved): **`Max |Set Err| = 6.01 mV`** (`2–42 V` all within **`±2.13 mV` / `0.005% FS`**), **`Max |Meas Err| = 8.03 mV`** (`0.019% FS`), cold-boot `10.000 V` spot-check **`9.999850 V` (`-0.15 mV`)**.
+
+### 3.7 Final Production Polish (`Front 0.5.1` + `OpenRiser v5.05`, `tools/test_release_051.py` & `tools/hil_test.py`)
+- **Single-Session 3-MCU Flash (`25 s` total via `0xB000` `v0.2.0`):** CH2 `OpenRiser v5.05` (`4.05 s`, `5,888` B, `CRC32=0x21D5CC1B`), CH1 `OpenRiser v5.05` (`4.02 s`), Front `0.5.1` (`9.86 s`, `29,492` B, `CRC32=0x0D1BCBA2`).
+- **Verified Live (`tools/test_release_051.py` 100% PASS + `tools/hil_test.py --allow-hv` 100% PASS):**
+  - `SYST:FW:VER?` → **`0.5.1,5.05,5.05,0.2.0`** (all 3 MCUs + resident updater); `wdt=0`, `rxerr=0` on both risers.
+  - **Option A Plain (`20 mV` OFF-only zero suppression, identical on CH1 & CH2):** Both channels read `0.000` (`MEAS:VOLT?`, `MEAS:BOTH?`) and `" 0.00 0.000"` on LCD when OFF & discharged, while `CAL:RAW?` remains raw (`v_act_raw=6` on CH2) and real capacitor discharge (`4.807 V` right after `5 V → OFF`) remains 100% visible.
+  - **Stock-Compatible Sector 15 Persistence & Boot-Time Restore:** Fixed stale riser-EEPROM `1.300 A` OCP on cold boot; verified custom `V/I/OVP/OCP/VOLT:SLEW/POW:LIM` saved via `*SAV` (and front-panel long-press `PRESET >= 1.5 s` with `"SAUEd   "` banner) restored identically across a Shelly hard AC cold power-cycle with outputs strictly OFF (`OUTP:ALL? = 0,0`).
+  - **`OUTP:ALL`, `MEAS:TEMP?`, `180 Hz` Non-Destructive `V_min`/`I_peak` Latch, `OPP trIP` LCD:** Verified `OUTP:ALL ON/OFF`, `MEAS:TEMP?` (`22070` / `22350`), `10 V → 3 V → 10 V` dip capture (`read1 = read2 = 3.142 V`, `ipk = 0.058 A`, `MEAS:PEAK:CLE → 9.998 V`), and `"OPP trIP"` on LCD2 during guarded OPP trip.
+  - **Full Legacy Regression HIL (`tools/hil_test.py --allow-hv`, OUT1):** **`Max |Set Err| = 4.04 mV` (`0.0096% FS`, `20.000 V → 19.99982 V`)**, `Max |Meas Err| = 16.82 mV`, live `5.0 V` hardware OVP trip (`0x010`) & recovery 100% pass.
 
 ---
 
 ## 4. Native SCPI-99 Command Quick Reference (`115200 8N1` / USB CDC)
 
 - **IEEE 488.2:** `*IDN?`, `*RST`, `*CLS`, `*ESR?`, `*STB?`, `*OPC`, `*OPC?`, `*SAV 0`, `*RCL 0`
-- **System:** `SYST:ERR?`, `SYST:VERS?`, `SYST:NOM?`, `SYST:REM`, `SYST:LOC`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `SYST:REBOOT`, `SYST:FWUP:ENTER A55A1234`
-- **Channel & Output:** `INST:NSEL <1|2>`, `INST:NSEL?`, `INST:SEL <OUT1|OUT2>`, `OUTP <ON|OFF|1|0>`, `OUTP?`, `OUTP:TRAC <ON|OFF>`, `OUTP:TRAC?`, `OUTP:PROT:CLE`
+- **System:** `SYST:ERR?`, `SYST:VERS?`, `SYST:NOM?`, `SYST:FW:VER?` (`<front>,<ch1>,<ch2>,<updater>`), `SYST:REM`, `SYST:LOC`, `SYST:RWL`, `SYST:NVM:SAVE`, `SYST:NVM:INFO?`, `SYST:REBOOT`, `SYST:FWUP:ENTER A55A1234`
+- **Channel & Output:** `INST:NSEL <1|2>`, `INST:NSEL?`, `INST:SEL <OUT1|OUT2>`, `OUTP <ON|OFF|1|0>`, `OUTP?`, `OUTP:ALL <ON|OFF|1|0>`, `OUTP:ALL?`, `OUTP:TRAC <ON|OFF>`, `OUTP:TRAC?`, `OUTP:PROT:CLE`
 - **Setpoints & Protections:** `VOLT <V>`, `VOLT?`, `VOLT:SLEW <V/s>`, `VOLT:SLEW?`, `CURR <A>`, `CURR?`, `POW:LIM <W>`, `POW:LIM?`, `APPL <V>[,<A>]`, `APPL?`, `VOLT:PROT <V>`, `VOLT:PROT?`, `CURR:PROT <A>`, `CURR:PROT?`
-- **Measurements & Fast ATE Snapshots:** `MEAS:VOLT?`, `MEAS:CURR?`, `MEAS:POW?`, `MEAS:ALL?`, `MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?`, `STAT:QUES:COND?`
+- **Measurements & Fast ATE Snapshots:** `MEAS:VOLT?`, `MEAS:CURR?`, `MEAS:POW?`, `MEAS:TEMP?` (raw calibrated NTC counts: `< 13056` OTP trip, `> 14848` clear), `MEAS:VOLT:MIN?`, `MEAS:CURR:PEAK?`, `MEAS:PEAK?`, `MEAS:PEAK:CLE`, `MEAS:ALL?`, `MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?`, `STAT:QUES:COND?`
 - **Guarded Calibration (`PIN = 2342`):**
   - `CAL:SEC:STAT?` / `CAL:SEC:STAT OFF,2342` / `CAL:SEC:STAT ON`
-  - `CAL:RAW?` -> `v_os16,i_os16,v_act_raw,i_signed_raw,v_set_raw,i_set_raw`
+  - `CAL:RAW?` -> `v_os16,i_os16,v_act_raw,i_signed_raw,v_set_raw,i_set_raw` (un-suppressed)
   - `CAL:COEF? <VSET|ISET|VACT|IACT>` -> `gain,offset,<USER|FACT>`
   - `CAL:COEF <VSET|ISET|VACT|IACT>,<gain>,<offset>`
   - `CAL:QUAD?` / `CAL:QUAD <k2_vset>,<k2_vact>` (`[-500..+500]` symmetric quadratic bow trim)
   - `CAL:SAVE` (persists to wear-leveled Sector 15 NVM)
   - `CAL:DEF` (resets selected channel to factory EEPROM coefficients and saves)
-- **Diagnostics:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?`, `DIAG:RISER:PWM <10|12|13|14>`, `DIAG:RISER:FAULT <OFF|OPP|OTP,<raw>>` (PIN-guarded except `OFF`)
+- **Diagnostics:** `DIAG:STATE?`, `DIAG:LCD?`, `DIAG:KEYS?`, `DIAG:RISER?` (includes `wdt=0|1`, `vmin=`, `ipk=`), `DIAG:RISER:PWM <10|12|13|14>`, `DIAG:RISER:FAULT <OFF|OPP|OTP,<raw>>` (PIN-guarded except `OFF`)
 
 ---
 

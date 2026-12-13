@@ -24,7 +24,9 @@ typedef struct {
     uint8_t  rsv0;
     nvm_cal_pair_t cal[2][4]; // 64 bytes (2 ch x 4 pairs)
     int16_t  cal_k2[2][2];    // 8 bytes: [ch][0]=vset_k2, [ch][1]=vact_k2 (0 in legacy slots)
-    uint8_t  pad[256 - 104 - 4];
+    uint16_t v_slew_cps[2];   // 4 bytes: slew counts/s per ch (0 in legacy slots = instant)
+    uint16_t p_soft_raw[2];   // 4 bytes: soft power cap raw per ch (0 in legacy slots = off)
+    uint8_t  pad[256 - 112 - 4];
     uint32_t crc32;
 } nvm_record_t;
 

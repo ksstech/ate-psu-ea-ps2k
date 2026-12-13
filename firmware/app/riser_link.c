@@ -194,7 +194,30 @@ bool riser_get_telemetry(uint8_t ch, riser_telem_t *out) {
         out->ref_os16  = (uint16_t)((p[0] << 8) | p[1]);
         out->loop_os16 = (uint16_t)((p[2] << 8) | p[3]);
     }
+    if (g_ch[ch].riser_fw >= 505U) {
+        uint16_t w = 0;
+        if (riser_get_u16(ch, 0x22, &w)) out->wdt_reset = w;
+        if (riser_get_obj(ch, 0x23, p, 4, &n) && n >= 4U) {
+            out->v_min_raw  = (uint16_t)((p[0] << 8) | p[1]);
+            out->i_peak_raw = (uint16_t)((p[2] << 8) | p[3]);
+        }
+    }
     return true;
+}
+
+bool riser_get_peaks(uint8_t ch, uint16_t *v_min_raw, uint16_t *i_peak_raw) {
+    if (ch > 1 || g_ch[ch].riser_fw < 505U) return false;
+    uint8_t p[4];
+    uint32_t n = 0;
+    if (!riser_get_obj(ch, 0x23, p, 4, &n) || n < 4U) return false;
+    if (v_min_raw)  *v_min_raw  = (uint16_t)((p[0] << 8) | p[1]);
+    if (i_peak_raw) *i_peak_raw = (uint16_t)((p[2] << 8) | p[3]);
+    return true;
+}
+
+bool riser_clear_peaks(uint8_t ch) {
+    if (ch > 1 || g_ch[ch].riser_fw < 505U) return false;
+    return riser_set_u16_obj(ch, 0x23, 0U);
 }
 
 bool riser_get_quad(uint8_t ch, int16_t *k2_vset, int16_t *k2_vact) {
@@ -300,14 +323,12 @@ void riser_link_init(void) {
         uint16_t v = 0;
         if (riser_get_u16(ch, 0x01, &v)) g_ch[ch].riser_fw = v;
         if (riser_get_u16(ch, 0x02, &v)) g_ch[ch].riser_hw = v;
-        if (riser_get_u16(ch, 0x03, &v)) g_ch[ch].ovp_raw  = v;
-        if (riser_get_u16(ch, 0x04, &v)) g_ch[ch].ocp_raw  = v;
-        if (riser_get_u16(ch, 0x09, &v)) g_ch[ch].v_set_raw = (v <= PSU_RAW_MAX_SET) ? v : 0;
-        if (riser_get_u16(ch, 0x0A, &v)) g_ch[ch].i_set_raw = (v <= PSU_RAW_MAX_SET) ? v : 0;
         if (riser_get_u16(ch, 0x15, &v)) g_ch[ch].pmax_raw = v;
         g_ch[ch].out_req = false; // Always boot with outputs safely OFF
         riser_apply_nvm_cal(ch);  // Overlay Sector 15 user calibration if active
     }
+    // Restore saved Sector 15 settings (or clean defaults if blank); overrides stale riser EEPROM OCP
+    psu_nvm_apply_settings();
 }
 
 static void poll_one_channel(uint8_t ch) {
@@ -398,6 +419,14 @@ uint16_t psu_ma_to_raw(uint32_t ma, uint16_t max_raw) {
     return (r > max_raw) ? max_raw : (uint16_t)r;
 }
 
+// Option A: suppress < 20 mV ADC zero-pedestal residual identically on both channels when OFF
+uint16_t psu_meas_v_raw(uint8_t ch) {
+    if (ch > 1) return 0;
+    const psu_ch_t *c = &g_ch[ch];
+    if (!(c->status & RSTAT_OUT_ON) && psu_raw_to_mv(c->v_act_raw) < 20U) return 0;
+    return c->v_act_raw;
+}
+
 void psu_set_v_raw(uint8_t ch, uint16_t raw) {
     if (ch > 1) return;
     if (raw > PSU_RAW_MAX_SET) raw = PSU_RAW_MAX_SET;
@@ -424,6 +453,54 @@ void psu_set_ocp_raw(uint8_t ch, uint16_t raw) {
     if (raw > PSU_RAW_MAX_PROT) raw = PSU_RAW_MAX_PROT;
     g_ch[ch].ocp_raw   = raw;
     g_ch[ch].ocp_dirty = true;
+}
+
+bool psu_set_v_slew(uint8_t ch, uint16_t cps) {
+    if (ch > 1 || g_ch[ch].riser_fw < 504U) return false;
+    if (!riser_set_u16_obj(ch, 0x1F, cps)) return false;
+    g_ch[ch].v_slew_cps = cps;
+    return true;
+}
+
+bool psu_set_p_soft(uint8_t ch, uint16_t p_raw) {
+    if (ch > 1 || g_ch[ch].riser_fw < 504U || p_raw > 4762U) return false;
+    if (!riser_set_u16_obj(ch, 0x20, p_raw)) return false;
+    g_ch[ch].p_soft_raw = p_raw;
+    return true;
+}
+
+bool psu_nvm_save_settings(void) {
+    for (int ch = 0; ch < 2; ch++) {
+        g_nvm.v_set_raw[ch]  = g_ch[ch].v_set_raw;
+        g_nvm.i_set_raw[ch]  = g_ch[ch].i_set_raw;
+        g_nvm.ovp_raw[ch]    = g_ch[ch].ovp_raw;
+        g_nvm.ocp_raw[ch]    = g_ch[ch].ocp_raw;
+        g_nvm.v_slew_cps[ch] = g_ch[ch].v_slew_cps;
+        g_nvm.p_soft_raw[ch] = g_ch[ch].p_soft_raw;
+    }
+    g_nvm.tracking = g_tracking ? 1 : 0;
+    return nvm_save();
+}
+
+void psu_nvm_apply_settings(void) {
+    psu_set_output(0, false);
+    psu_set_output(1, false);
+    psu_set_tracking(false);
+    for (uint8_t ch = 0; ch < 2; ch++) {
+        g_ch[ch].v_set_raw = (g_nvm.v_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.v_set_raw[ch] : 0;
+        g_ch[ch].i_set_raw = (g_nvm.i_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.i_set_raw[ch] : 2560;
+        uint16_t ovp = (g_nvm.ovp_raw[ch] > 0 && g_nvm.ovp_raw[ch] <= PSU_RAW_MAX_PROT)
+                       ? g_nvm.ovp_raw[ch] : PSU_RAW_MAX_PROT;
+        uint16_t ocp = (g_nvm.ocp_raw[ch] > 0 && g_nvm.ocp_raw[ch] <= PSU_RAW_MAX_PROT)
+                       ? g_nvm.ocp_raw[ch] : PSU_RAW_MAX_PROT;
+        psu_set_ovp_raw(ch, ovp);
+        psu_set_ocp_raw(ch, ocp);
+        if (g_ch[ch].riser_fw >= 504U) {
+            psu_set_v_slew(ch, g_nvm.v_slew_cps[ch]);
+            psu_set_p_soft(ch, (g_nvm.p_soft_raw[ch] <= 4762U) ? g_nvm.p_soft_raw[ch] : 0U);
+        }
+    }
+    if (g_nvm.tracking) psu_set_tracking(true);
 }
 
 void psu_set_output(uint8_t ch, bool on) {

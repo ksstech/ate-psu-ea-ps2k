@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR "0.5.0"
+#define FW_VERSION_STR "0.5.1"
 #define FWUP_TOKEN     "A55A1234"
 #define CAL_SEC_PIN    "2342"
 
@@ -154,10 +154,37 @@ static void put_milli(uint32_t milli) {
     usb_cdc_puts(f);
 }
 
+static void emit_riser_ver(uint16_t fw) {
+    usb_cdc_put_u32(fw / 100U);
+    usb_cdc_puts(".");
+    uint32_t m = fw % 100U;
+    char frac[3] = { (char)('0' + (m / 10U)), (char)('0' + (m % 10U)), '\0' };
+    usb_cdc_puts(frac);
+}
+
+static void emit_updater_ver(void) {
+    if (!updater_is_present()) { usb_cdc_puts("none"); return; }
+    const uint8_t *p = (const uint8_t *)(uintptr_t)UPDATER_BASE;
+    for (uint32_t i = 0; i + 12U < UPDATER_SIZE; i++) {
+        if (memcmp(&p[i], "UPDATER,", 8) == 0) {
+            char ver[13];
+            uint32_t k = 0;
+            while (k < 12U && (i + 8U + k) < UPDATER_SIZE) {
+                char c = (char)p[i + 8U + k];
+                if (c == ',' || c == '\r' || c == '\n' || c < 0x20 || c > 0x7E) break;
+                ver[k++] = c;
+            }
+            ver[k] = '\0';
+            if (k > 0) { usb_cdc_puts(ver); return; }
+        }
+    }
+    usb_cdc_puts("unknown");
+}
+
 static void emit_meas_stat_ch(uint8_t ch, bool full_stat) {
     const psu_ch_t *c = &g_ch[ch];
     uint8_t st = c->status;
-    put_milli(psu_raw_to_mv(c->v_act_raw)); usb_cdc_puts(",");
+    put_milli(psu_raw_to_mv(psu_meas_v_raw(ch))); usb_cdc_puts(",");
     put_milli(psu_raw_to_ma(c->i_act_raw)); usb_cdc_puts(",");
     usb_cdc_puts((st & RSTAT_OUT_ON) ? "1," : "0,");
     usb_cdc_puts((st & RSTAT_CC) ? "CC," : "CV,");
@@ -212,29 +239,6 @@ static void enter_updater_safely(void) {
     NVIC_SystemReset();
 }
 
-static void nvm_capture_current(void) {
-    for (int ch = 0; ch < 2; ch++) {
-        g_nvm.v_set_raw[ch] = g_ch[ch].v_set_raw;
-        g_nvm.i_set_raw[ch] = g_ch[ch].i_set_raw;
-        g_nvm.ovp_raw[ch]   = g_ch[ch].ovp_raw;
-        g_nvm.ocp_raw[ch]   = g_ch[ch].ocp_raw;
-    }
-    g_nvm.tracking = g_tracking ? 1 : 0;
-}
-
-static void nvm_apply_saved(void) {
-    psu_set_output(0, false);
-    psu_set_output(1, false);
-    psu_set_tracking(false);
-    for (uint8_t ch = 0; ch < 2; ch++) {
-        g_ch[ch].v_set_raw = (g_nvm.v_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.v_set_raw[ch] : 0;
-        g_ch[ch].i_set_raw = (g_nvm.i_set_raw[ch] <= PSU_RAW_MAX_SET) ? g_nvm.i_set_raw[ch] : 2560;
-        psu_set_ovp_raw(ch, g_nvm.ovp_raw[ch]);
-        psu_set_ocp_raw(ch, g_nvm.ocp_raw[ch]);
-    }
-    if (g_nvm.tracking) psu_set_tracking(true);
-}
-
 static void exec_one(char *cmd) {
     // Trim leading/trailing whitespace and optional leading ':'
     while (*cmd == ' ' || *cmd == '\t') cmd++;
@@ -269,10 +273,11 @@ static void exec_one(char *cmd) {
             psu_set_ovp_raw(ch, PSU_RAW_MAX_PROT);
             psu_set_ocp_raw(ch, PSU_RAW_MAX_PROT);
             if (g_ch[ch].riser_fw >= 504U) {
-                riser_set_u16_obj(ch, 0x1F, 0);
-                riser_set_u16_obj(ch, 0x20, 0);
+                psu_set_v_slew(ch, 0);
+                psu_set_p_soft(ch, 0);
                 riser_set_fault_inj(ch, 0, 0);
             }
+            if (g_ch[ch].riser_fw >= 505U) riser_clear_peaks(ch);
             psu_ack_alarms(ch);
         }
         s_sel_ch = 0;
@@ -294,13 +299,12 @@ static void exec_one(char *cmd) {
         return;
     }
     if (ieq(cmd, "*SAV") || ieq(cmd, "SYST:NVM:SAVE") || ieq(cmd, "SYSTEM:NVM:SAVE")) {
-        nvm_capture_current();
-        if (!nvm_save()) err_push(-200);
+        if (!psu_nvm_save_settings()) err_push(-200);
         return;
     }
     if (ieq(cmd, "*RCL")) {
         if (g_nvm_slot >= 16U) { err_push(-200); return; }
-        nvm_apply_saved();
+        psu_nvm_apply_settings();
         return;
     }
 
@@ -321,6 +325,13 @@ static void exec_one(char *cmd) {
         put_milli(g_psu_id.nom_mv); usb_cdc_puts(",");
         put_milli(g_psu_id.nom_ma); usb_cdc_puts(",");
         put_milli(g_psu_id.nom_mw); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "SYST:FW:VER?") || ieq(cmd, "SYSTEM:FIRMWARE:VERSION?")) {
+        usb_cdc_puts(FW_VERSION_STR ",");
+        emit_riser_ver(g_ch[0].riser_fw); usb_cdc_puts(",");
+        emit_riser_ver(g_ch[1].riser_fw); usb_cdc_puts(",");
+        emit_updater_ver(); usb_cdc_puts("\r\n");
         return;
     }
     if (ieq(cmd, "SYST:REM") || ieq(cmd, "SYSTEM:REMOTE")) {
@@ -388,6 +399,19 @@ static void exec_one(char *cmd) {
         if (!parse_bool_arg(arg, &on)) { err_push(-100); return; }
         g_remote = true;
         psu_set_output(s_sel_ch, on);
+        return;
+    }
+    if (ieq(cmd, "OUTP:ALL?") || ieq(cmd, "OUTPUT:ALL?")) {
+        usb_cdc_puts((g_ch[0].status & RSTAT_OUT_ON) ? "1," : "0,");
+        usb_cdc_puts((g_ch[1].status & RSTAT_OUT_ON) ? "1\r\n" : "0\r\n");
+        return;
+    }
+    if (ieq(cmd, "OUTP:ALL") || ieq(cmd, "OUTPUT:ALL")) {
+        bool on = false;
+        if (!parse_bool_arg(arg, &on)) { err_push(-100); return; }
+        g_remote = true;
+        psu_set_output(0, on);
+        psu_set_output(1, on);
         return;
     }
     if (ieq(cmd, "OUTP:TRAC?") || ieq(cmd, "OUTP:TRAC:STAT?") || ieq(cmd, "OUTPUT:TRACK?")) {
@@ -477,7 +501,7 @@ static void exec_one(char *cmd) {
         uint32_t cps = (uint32_t)(((uint64_t)mv_s * 25600ULL + (g_psu_id.nom_mv / 2U)) / g_psu_id.nom_mv);
         if (mv_s > 0 && cps == 0) cps = 1;
         if (cps > 65535U) cps = 65535U;
-        if (!riser_set_u16_obj(s_sel_ch, 0x1F, (uint16_t)cps)) { err_push(-200); return; }
+        if (!psu_set_v_slew(s_sel_ch, (uint16_t)cps)) { err_push(-200); return; }
         return;
     }
     if (ieq(cmd, "POW:LIM?") || ieq(cmd, "SOUR:POW:LIM?")) {
@@ -497,7 +521,7 @@ static void exec_one(char *cmd) {
         uint32_t praw = (uint32_t)(((uint64_t)mw * 10000ULL + (p_full_mw / 2U)) / p_full_mw);
         if (mw > 0 && praw == 0) praw = 1;
         if (praw > 4762U) praw = 4762U;
-        if (!riser_set_u16_obj(s_sel_ch, 0x20, (uint16_t)praw)) { err_push(-200); return; }
+        if (!psu_set_p_soft(s_sel_ch, (uint16_t)praw)) { err_push(-200); return; }
         return;
     }
 
@@ -557,7 +581,7 @@ static void exec_one(char *cmd) {
         return;
     }
     if (ieq(cmd, "MEAS:VOLT?") || ieq(cmd, "MEAS:VOLT:DC?") || ieq(cmd, "MEASURE:VOLTAGE?")) {
-        put_milli(psu_raw_to_mv(g_ch[s_sel_ch].v_act_raw));
+        put_milli(psu_raw_to_mv(psu_meas_v_raw(s_sel_ch)));
         usb_cdc_puts("\r\n");
         return;
     }
@@ -567,11 +591,40 @@ static void exec_one(char *cmd) {
         return;
     }
     if (ieq(cmd, "MEAS:POW?") || ieq(cmd, "MEAS:POW:DC?") || ieq(cmd, "MEASURE:POWER?")) {
-        uint32_t mv = psu_raw_to_mv(g_ch[s_sel_ch].v_act_raw);
+        uint32_t mv = psu_raw_to_mv(psu_meas_v_raw(s_sel_ch));
         uint32_t ma = psu_raw_to_ma(g_ch[s_sel_ch].i_act_raw);
         uint32_t mw = (uint32_t)(((uint64_t)mv * (uint64_t)ma + 500U) / 1000U);
         put_milli(mw);
         usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "MEAS:TEMP?") || ieq(cmd, "MEASURE:TEMPERATURE?")) {
+        riser_telem_t t;
+        if (!riser_get_telemetry(s_sel_ch, &t)) { err_push(-200); return; }
+        usb_cdc_put_u32(t.temp_cal); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "MEAS:VOLT:MIN?") || ieq(cmd, "MEASURE:VOLTAGE:MIN?")) {
+        uint16_t vm = 0, ip = 0;
+        if (!riser_get_peaks(s_sel_ch, &vm, &ip)) { err_push(-200); return; }
+        put_milli(psu_raw_to_mv(vm)); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "MEAS:CURR:PEAK?") || ieq(cmd, "MEASURE:CURRENT:PEAK?")) {
+        uint16_t vm = 0, ip = 0;
+        if (!riser_get_peaks(s_sel_ch, &vm, &ip)) { err_push(-200); return; }
+        put_milli(psu_raw_to_ma(ip)); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "MEAS:PEAK?") || ieq(cmd, "MEASURE:PEAK?")) {
+        uint16_t vm = 0, ip = 0;
+        if (!riser_get_peaks(s_sel_ch, &vm, &ip)) { err_push(-200); return; }
+        put_milli(psu_raw_to_mv(vm)); usb_cdc_puts(",");
+        put_milli(psu_raw_to_ma(ip)); usb_cdc_puts("\r\n");
+        return;
+    }
+    if (ieq(cmd, "MEAS:PEAK:CLE") || ieq(cmd, "MEASURE:PEAK:CLEAR")) {
+        if (!riser_clear_peaks(s_sel_ch)) { err_push(-200); return; }
         return;
     }
     if (ieq(cmd, "STAT:QUES:COND?") || ieq(cmd, "STATUS:QUESTIONABLE:CONDITION?")) {
@@ -739,6 +792,11 @@ static void exec_one(char *cmd) {
                 usb_cdc_puts(" tpwm=");  usb_cdc_put_u32(t.therm_pwm);
                 usb_cdc_puts(" ref=");   usb_cdc_put_u32(t.ref_os16);
                 usb_cdc_puts(" lp=");    usb_cdc_put_u32(t.loop_os16);
+                if (c->riser_fw >= 505U) {
+                    usb_cdc_puts(" wdt=");  usb_cdc_put_u32(t.wdt_reset);
+                    usb_cdc_puts(" vmin="); usb_cdc_put_u32(t.v_min_raw);
+                    usb_cdc_puts(" ipk=");  usb_cdc_put_u32(t.i_peak_raw);
+                }
             }
             usb_cdc_puts("\r\n");
         }

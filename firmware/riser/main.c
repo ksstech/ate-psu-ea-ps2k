@@ -7,7 +7,7 @@
 const uint32_t OscRateIn = 12000000;
 const uint32_t ExtRateIn = 0;
 
-#define RISER_OPEN_FW_VER 504U   // 0x01F8 = OpenRiser v5.04 (slew-rate + soft power limit + fault-inj test)
+#define RISER_OPEN_FW_VER 505U   // 0x01F9 = OpenRiser v5.05 (WDTOF boot flag + 180 Hz V_min/I_peak latch)
 
 // Status bits (exact match with stock V4.06 0x17 frame)
 #define RSTAT_OUT_ON      (1U << 0)
@@ -37,6 +37,11 @@ static volatile uint16_t s_v_slew_cps = 0; // 0=instant, else raw V counts/sec (
 static volatile uint16_t s_p_soft     = 0; // 0=off, else soft power cap raw (1..4762; 3968=100W)
 static volatile uint16_t s_inj_flags  = 0; // Guarded test injection: bit0=OPP, bit1=OTP
 static volatile uint16_t s_inj_temp   = 0; // Synthetic temp_cal when bit1 set
+static volatile uint16_t s_wdt_reset  = 0; // 1 if previous reset was caused by WWDT
+static volatile uint16_t s_v_min      = 0; // 180 Hz latched min voltage raw while ON
+static volatile uint16_t s_i_peak     = 0; // 180 Hz latched peak current raw
+static volatile bool     s_peak_armed = false;
+static volatile bool     s_peak_reset = false;
 static uint32_t          s_v_ramp_m   = 0; // Slew accumulator in milli-counts (raw * 1000)
 static uint32_t          s_i_pcap_q8  = 0; // IIR-damped power-foldback current cap (raw << 8)
 
@@ -103,8 +108,12 @@ static uint32_t iap_ee_read_ro(uint32_t eeaddr, void *dst, uint32_t len) {
 }
 
 static inline void riser_wdt_init_250ms(void) {
-    // 12 MHz IRC / 4 = 3 MHz WDT tick -> 750,000 ticks = 250 ms timeout
+    // Capture prior WWDT timeout flag before arming (clears WDTOF & SYSCTL WDT latch)
     Chip_Clock_EnablePeriphClock(SYSCTL_CLOCK_WDT);
+    s_wdt_reset = ((LPC_WWDT->MOD & WWDT_WDMOD_WDTOF) || (LPC_SYSCTL->SYSRSTSTAT & (1UL << 2))) ? 1U : 0U;
+    LPC_SYSCTL->SYSRSTSTAT = (1UL << 2);
+
+    // 12 MHz IRC / 4 = 3 MHz WDT tick -> 750,000 ticks = 250 ms timeout
     LPC_WWDT->CLKSEL = WWDT_CLKSRC_IRC;
     LPC_WWDT->TC     = 750000UL;
     LPC_WWDT->WINDOW = 0xFFFFFFUL;
@@ -378,6 +387,17 @@ static void handle_frame(void) {
                 resp[rlen++] = (uint8_t)(s_inj_temp >> 8);
                 resp[rlen++] = (uint8_t)(s_inj_temp & 0xFF);
                 break;
+            case 0x22: // Watchdog reset flag captured at boot (0=normal, 1=WDT reset)
+                resp[rlen++] = (uint8_t)(s_wdt_reset >> 8);
+                resp[rlen++] = (uint8_t)(s_wdt_reset & 0xFF);
+                break;
+            case 0x23: { // 180 Hz latched [v_min_raw, i_peak_raw] (non-destructive read)
+                uint16_t vm = s_peak_armed ? s_v_min  : 0U;
+                uint16_t ip = s_peak_armed ? s_i_peak : 0U;
+                resp[rlen++] = (uint8_t)(vm >> 8); resp[rlen++] = (uint8_t)(vm & 0xFF);
+                resp[rlen++] = (uint8_t)(ip >> 8); resp[rlen++] = (uint8_t)(ip & 0xFF);
+                break;
+            }
             default:
                 resp[rlen++] = 0; resp[rlen++] = 0;
                 break;
@@ -399,6 +419,13 @@ static void handle_frame(void) {
                 s_v_slew_cps = val;
             } else if (obj == 0x20 && val <= 4762U) {
                 s_p_soft = val;
+            } else if (obj == 0x22 && val == 0U) {
+                s_wdt_reset = 0U;
+            } else if (obj == 0x23 && val == 0U) {
+                s_peak_reset = true;
+                s_peak_armed = false;
+                s_v_min = 0U;
+                s_i_peak = 0U;
             }
             resp[rlen++] = (uint8_t)(val >> 8);
             resp[rlen++] = (uint8_t)(val & 0xFF);
@@ -467,9 +494,14 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
     uint16_t inj_temp   = s_inj_temp;
     bool     out_req    = s_out_req;
     bool     ack_req    = s_ack_req;
+    bool     peak_rst   = s_peak_reset;
+    bool     peak_armed = s_peak_armed;
+    uint16_t v_min      = s_v_min;
+    uint16_t i_peak     = s_i_peak;
     bool     seen       = s_comm_seen;
     uint32_t last_rx    = s_last_rx_ms;
     s_ack_req           = false;
+    s_peak_reset        = false;
     __enable_irq();
 
     bool comm_alive = seen && ((uint32_t)(s_ms - last_rx) < COMM_TIMEOUT_MS);
@@ -599,6 +631,20 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
     if (s_cc_mode) st |= RSTAT_CC;
     else           st &= (uint8_t)~RSTAT_CC;
 
+    // 8b. 180 Hz V_min / I_peak capture (fresh arm on OFF->ON; stays latched after trip/OFF)
+    if (peak_rst || (!prev_on && want_on)) {
+        if (want_on) { v_min = v; i_peak = i; peak_armed = true; }
+        else         { v_min = 0; i_peak = 0; peak_armed = false; }
+    } else if (want_on) {
+        if (!peak_armed) { v_min = v; i_peak = i; peak_armed = true; }
+        else {
+            if (v < v_min)  v_min  = v;
+            if (i > i_peak) i_peak = i;
+        }
+    } else if (peak_armed && i > i_peak) {
+        i_peak = i;
+    }
+
     // Publish coherent telemetry snapshot to UART ISR
     __disable_irq();
     s_status    = st;
@@ -607,6 +653,11 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
     s_i_signed  = i_sgn;
     s_temp_cal  = temp;
     s_therm_pwm = therm_pwm;
+    if (!s_peak_reset) {
+        s_v_min      = v_min;
+        s_i_peak     = i_peak;
+        s_peak_armed = peak_armed;
+    }
     __enable_irq();
 
     pwm_update_all(v_eff, i_eff, therm_pwm);

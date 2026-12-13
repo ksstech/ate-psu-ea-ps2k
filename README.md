@@ -1,29 +1,54 @@
 # ate-psu-ea-ps2k
 
-Firmware research, reverse-engineering workspace, and custom open-source firmware development for the **EA Elektro-Automatik PS 2000 B Triple** laboratory power supply (specifically bench unit **EA-PS 2342-06B**, Article `39200120`, S/N `2818700657`, stock firmware `V3.02 05.12.12`).
+Custom open-source bare-metal firmware, reverse-engineering documentation, and automated bench calibration/HIL tooling for the **EA Elektro-Automatik PS 2000 B Triple** laboratory power supply (verified on bench unit **EA-PS 2342-06B**, Article `39200120`, S/N `2818700657`, stock `V3.02` + `V4.06`).
 
-## Goals
+## Current Production Release (`SYST:FW:VER?` → `0.5.1,5.05,5.05,0.2.0`)
 
-1. Verify the hardware revision and safely archive the stock `V3.02` firmware image before making any modifications.
-2. Analyze the stock firmware and existing open-source firmware (`UnifiedEngineering/EA-PS2000B-open-firmware`) to understand front-panel (`LPC1752`) and per-channel riser (`LPC1315`) operation.
-3. Develop or extend custom firmware to:
-   - Fix low-current ADC offset / zero-clamping inaccuracies and add guarded user calibration (`V` and `I` zero/gain stored in non-volatile memory).
-   - Fix stock front-panel usability issues (encoder acceleration, button latency, PWM setpoint step matching, last-digit display truncation).
-   - Implement **native SCPI** over the USB CDC virtual COM port (with optional backward compatibility for the legacy EA binary protocol used by `eez-ea-ps2k` / `ate-pdu-ext6ch`).
-   - Maintain full hardware/firmware protection (OVP, OCP, OTP, CC/CV supervision) and safe rollback to stock firmware.
+| MCU / Region | Firmware | Size / Capacity | Free | Key Capabilities |
+| :--- | :--- |---:|---:| :--- |
+| Front `LPC1752` App (`0x2000..0xAFFF`) | **`0.5.1`** | `29,492 / 36,864` B | `7,372` B | Native SCPI-99 over USB CDC (`115200`), fast ATE queries (`MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `OUTP:ALL`, `SYST:FW:VER?`), Gray-code encoder HMI, `OPP trIP` LCD, `20 mV` OFF-only zero suppression, wear-leveled Sector 15 NVM (`*SAV`/`*RCL`, long-press `PRESET` save, `CAL:*`), `4 s` WWDT auto-recovery |
+| Front `LPC1752` Resident Updater (`0xB000..0xDFFF`) | **`0.2.0`** | `11,968 / 12,288` B | `320` B | Combined hands-free USB CDC IAP updater for Front (`0x2000..0xAFFF`) and selective CH1/CH2 `LPC1315` UART ISP flashing (`NO CRP` `0x02FC = 0xFFFFFFFF` enforced in firmware) |
+| CH1 & CH2 `LPC1315` Risers (`0x0000..0x7FFF`) | **`OpenRiser v5.05`** | `5,888 / 32,768` B | `26,880` B | Direct Flash boot (`< 360 ms`), `13-bit` (`8.79 kHz`) PWM, `1.0 MHz` `32×` oversampled ADC + median + `shift-3` IIR, symmetric quadratic voltage bow trim (`CAL:QUAD`), programmable slew-rate soft-start (`VOLT:SLEW`), critically damped constant-power foldback (`POW:LIM`), `250 ms` `WWDT` + `WDTOF` boot flag, `180 Hz` `V_min`/`I_peak` latch, all stock OVP/OCP/OPP/OTP/thermal-PWM protections preserved |
+
+### Bench-Verified Accuracy (Keysight `34465A` 6.5-Digit DMM)
+- **CH1 Voltage (`0.5–42 V`):** `Max |Set Err| = 4.04 mV` (`0.0096% FS` HIL) / `6.01 mV` (`2–42 V <= 2.13 mV`), `Max |Meas Err| = 8.03 mV` (`0.019% FS`).
+- **CH2 Voltage (`0.5–42 V`):** `Max |Set Err| = 7.78 mV` (`0.019% FS`), `Max |Meas Err| = 16.77 mV` (`0.040% FS`).
+- **CH1 / CH2 Current (`20 mA–5.000 A`, `10 A` DCI):** `Max |Set Err| = 2.34 / 2.85 mA`, `Max |Meas Err| = 3.34 / 3.03 mA`, live `0.200 A` hardware OCP verified.
 
 ## Repository Layout
 
 | Path | Description |
 |---|---|
-| [docs/ea-ps2000-firmware-background.md](docs/ea-ps2000-firmware-background.md) | Comprehensive history, hardware architecture, official firmware lineage, bench diagnosis, open-source ecosystem, reverse-engineering technical foundation, and full bibliography. |
-| [PROMPT.md](PROMPT.md) | Structured kickoff prompt for starting a dedicated reverse-engineering and custom firmware development session. |
-| [CHANGELOG.md](CHANGELOG.md) | Detailed project history, milestones, and technical rationale. |
-| `backups/` *(gitignored)* | Local folder for storing original stock `firmware.bin` backups (never committed to Git). |
+| `firmware/app/` | Bare-metal `LPC1752` front-panel application (`0.5.1`, native SCPI-99, HMI, Sector 15 NVM). |
+| `firmware/riser/` | Bare-metal `LPC1315` riser firmware (`OpenRiser v5.05`, Flash-linked with hard-pinned `NO CRP`). |
+| `firmware/updater/` & `firmware/updater_installer/` | Combined resident `0xB000` Front + Riser Mini-Updater (`0.2.0`) and hands-free installer. |
+| `tools/` | Hands-free flashers (`flash_front.py`, `flash_riser.py`), `NO CRP` image auditor (`patch_lpc1315_flash.py`), Keysight `34465A` calibration (`cal_voltage_dmm.py`, `cal_current_dmm.py`), and HIL suites (`hil_test.py`, `test_riser_r3.py`, `test_release_051.py`, `test_front_panel.py`). |
+| [docs/stage3-bench-verification.md](docs/stage3-bench-verification.md) | Complete Flash memory map, SCPI-99 quick reference, calibration data, and live HIL verification report. |
+| [docs/scpi-middleware-vs-native-comparison.md](docs/scpi-middleware-vs-native-comparison.md) | Command-by-command diff between legacy RPi5 gateway and native SCPI (for VirtualHere migration). |
+| [docs/stage2-bootloader-and-riser-analysis.md](docs/stage2-bootloader-and-riser-analysis.md) | Full disassembly and analysis of stock `PS2000T` bootloader (`0x0000..0x1FFF`) and stock riser `V4.06`. |
+| [docs/ea-ps2000-firmware-background.md](docs/ea-ps2000-firmware-background.md) | Hardware architecture, firmware lineage, and reverse-engineering reference. |
+| [CHANGELOG.md](CHANGELOG.md) | Complete milestone-by-milestone engineering log and rationale. |
+| `backups/` *(gitignored)* | Local archives of original stock front (`V3.02`), bootloader, `FLASH_CAL`, and CH1/CH2 riser (`V4.06`) binaries. |
+
+## Flashing & Stock Rollback
+
+```powershell
+# Flash front MCU (hands-free via 0xB000 updater)
+python tools/flash_front.py build/dumper/ps2342_open.bin
+
+# Flash CH1 or CH2 riser MCU (NO CRP + CRC-32 verified via 0xB000 updater v0.2.0)
+python tools/flash_riser.py --ch 2 build/riser/riser_open_flash.bin
+python tools/flash_riser.py --ch 1 build/riser/riser_open_flash.bin
+
+# 1-command rollback to archived stock firmware (front V3.02 + risers V4.06)
+python tools/flash_riser.py --ch 2 --no-reboot backups/riser_ch2_flash_32k.bin
+python tools/flash_riser.py --ch 1 --no-reboot backups/riser_ch1_flash_32k.bin
+python tools/flash_front.py backups/ps2342-06b_v3.02_stock.bin
+```
 
 ## Safety Warnings
 
-- **Mains & stored energy:** Opening the PS 2342-06B chassis exposes mains AC and high-voltage bulk capacitors that retain charge after switch-off. Disconnect mains and verify discharge before touching internal boards.
-- **Floating riser grounds:** Each main output riser (`CH1`, `CH2`) sits at its own isolated output potential. Never attach a mains-earth-referenced SWD/UART probe or oscilloscope ground clip to a powered riser without galvanic isolation.
+- **Mains & stored energy:** Opening the PS 2342-06B chassis exposes mains AC and high-voltage bulk capacitors. Disconnect mains and verify discharge before touching internal boards.
+- **Floating riser grounds:** Each main output riser (`CH1`, `CH2`) sits at its own isolated output potential. Never attach a mains-earth-referenced probe or scope ground clip to a powered riser without galvanic isolation.
+- **Never touch read-only factory regions:** Front bootloader (`0x0000..0x1FFF`), front `FLASH_CAL` (`0xE000..0xEFFF`), and both risers' internal EEPROM (`0x00..0x7F`) are permanently untouched; all riser Flash images hard-pin `NO CRP` (`0x02FC = 0xFFFFFFFF`).
 - **Hardware generation mismatch:** Never flash 2020+ TFT-model EA firmware onto a legacy blue-LCD segment-display PS 2000 B unit.
-- **Backup first:** Always extract and checksum-verify the stock `firmware.bin` before attempting any flash write.

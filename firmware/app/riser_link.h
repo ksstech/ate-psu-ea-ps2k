@@ -33,6 +33,9 @@ typedef struct {
     int32_t  i_signed;
     uint16_t temp_cal;
     uint16_t therm_pwm;
+    uint16_t wdt_reset;
+    uint16_t v_min_raw;
+    uint16_t i_peak_raw;
     uint8_t  pwm_bits;
 } riser_telem_t;
 
@@ -50,6 +53,8 @@ typedef struct {
     uint16_t i_set_raw;
     uint16_t ovp_raw;
     uint16_t ocp_raw;
+    uint16_t v_slew_cps;
+    uint16_t p_soft_raw;
     bool     ovp_dirty;
     bool     ocp_dirty;
 
@@ -74,14 +79,19 @@ uint32_t psu_raw_to_mv(uint16_t raw);
 uint32_t psu_raw_to_ma(uint16_t raw);
 uint16_t psu_mv_to_raw(uint32_t mv, uint16_t max_raw);
 uint16_t psu_ma_to_raw(uint32_t ma, uint16_t max_raw);
+uint16_t psu_meas_v_raw(uint8_t ch);
 
 void     psu_set_v_raw(uint8_t ch, uint16_t raw);
 void     psu_set_i_raw(uint8_t ch, uint16_t raw);
 void     psu_set_ovp_raw(uint8_t ch, uint16_t raw);
 void     psu_set_ocp_raw(uint8_t ch, uint16_t raw);
+bool     psu_set_v_slew(uint8_t ch, uint16_t cps);
+bool     psu_set_p_soft(uint8_t ch, uint16_t p_raw);
 void     psu_set_output(uint8_t ch, bool on);
 void     psu_ack_alarms(uint8_t ch);
 void     psu_set_tracking(bool on);
+bool     psu_nvm_save_settings(void);
+void     psu_nvm_apply_settings(void);
 
 bool     riser_get_obj(uint8_t ch, uint8_t obj, uint8_t *payload, uint32_t max_len, uint32_t *out_len);
 bool     riser_get_u16_obj(uint8_t ch, uint8_t obj, uint16_t *out);
@@ -91,6 +101,8 @@ bool     riser_set_cal(uint8_t ch, uint8_t idx, uint32_t gain, int32_t offset);
 bool     riser_get_quad(uint8_t ch, int16_t *k2_vset, int16_t *k2_vact);
 bool     riser_set_quad(uint8_t ch, int16_t k2_vset, int16_t k2_vact);
 bool     riser_set_fault_inj(uint8_t ch, uint16_t flags, uint16_t temp_raw);
+bool     riser_get_peaks(uint8_t ch, uint16_t *v_min_raw, uint16_t *i_peak_raw);
+bool     riser_clear_peaks(uint8_t ch);
 bool     riser_reset_factory_cal(uint8_t ch);
 void     riser_apply_nvm_cal(uint8_t ch);
 bool     riser_get_telemetry(uint8_t ch, riser_telem_t *out);

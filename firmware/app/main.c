@@ -14,10 +14,24 @@ static bool     s_preset_temp[2]    = { false, false }; // Temporary 10 s previe
 static bool     s_v_fine[2]         = { false, false };
 static bool     s_i_fine[2]         = { false, false };
 static uint32_t s_preset_ms[2]      = { 0, 0 };
+static uint32_t s_hold_start_ms[2]  = { 0, 0 }; // Long-press PRESET (> 1.5 s) -> *SAV
+static bool     s_hold_armed[2]     = { false, false };
+static bool     s_hold_fired[2]     = { false, false };
+static bool     s_pre_hold_latch[2] = { false, false };
+static uint32_t s_save_banner_ms    = 0;
+static bool     s_save_banner_on    = false;
+static bool     s_save_ok           = false;
 static char     s_cmd_line[200];
 
 static void refresh_display(uint8_t ch) {
     const psu_ch_t *c = &g_ch[ch];
+    if (s_save_banner_on) {
+        if ((uint32_t)(millis() - s_save_banner_ms) < 800U) {
+            display_show_text(ch, s_save_ok ? "SAUEd   " : "SAUE Err", DISP_FLAG_OFF);
+            return;
+        }
+        s_save_banner_on = false;
+    }
     if (!c->comm_ok) {
         display_show_text(ch, "nO rISEr", DISP_FLAG_OFF);
         return;
@@ -34,12 +48,16 @@ static void refresh_display(uint8_t ch) {
     if (c->status & RSTAT_OT)  flags |= DISP_FLAG_OT;
     if (g_remote)              flags |= DISP_FLAG_REMOTE;
     if (g_rwl)                 flags |= DISP_FLAG_LOCK;
+    if (c->status & RSTAT_OPP) {
+        display_show_text(ch, "OPP trIP", flags);
+        return;
+    }
     bool show_preset = s_preset_latched[ch] || s_preset_temp[ch];
     if (show_preset)           flags |= DISP_FLAG_PRESET;
     if (s_v_fine[ch])          flags |= DISP_FLAG_VFINE;
     if (s_i_fine[ch])          flags |= DISP_FLAG_IFINE;
 
-    uint16_t v_raw = show_preset ? c->v_set_raw : c->v_act_raw;
+    uint16_t v_raw = show_preset ? c->v_set_raw : psu_meas_v_raw(ch);
     uint16_t i_raw = show_preset ? c->i_set_raw : c->i_act_raw;
     uint32_t v_cv  = (psu_raw_to_mv(v_raw) + 5U) / 10U;
     uint32_t i_ma  = psu_raw_to_ma(i_raw);
@@ -73,12 +91,29 @@ static void handle_local_ui(void) {
         uint16_t k_ipush  = (ch == 0) ? KEY_CH1_IPUSH  : KEY_CH2_IPUSH;
 
         if (pressed & k_preset) {
+            s_pre_hold_latch[ch] = s_preset_latched[ch];
+            s_hold_start_ms[ch]  = millis();
+            s_hold_armed[ch]     = true;
+            s_hold_fired[ch]     = false;
             if (s_preset_latched[ch] || s_preset_temp[ch]) {
                 s_preset_latched[ch] = false;
                 s_preset_temp[ch]    = false;
             } else {
                 s_preset_latched[ch] = true;
             }
+        }
+        if (keypad_held_mask() & k_preset) {
+            if (s_hold_armed[ch] && !s_hold_fired[ch] && (uint32_t)(millis() - s_hold_start_ms[ch]) >= 1500U) {
+                s_hold_fired[ch]     = true;
+                s_preset_latched[ch] = s_pre_hold_latch[ch]; // Restore pre-hold PRESET state
+                s_preset_temp[ch]    = false;
+                s_save_ok            = psu_nvm_save_settings();
+                s_save_banner_ms     = millis();
+                s_save_banner_on     = true;
+            }
+        } else {
+            s_hold_armed[ch] = false;
+            s_hold_fired[ch] = false;
         }
         if (pressed & k_onoff) {
             if (g_ch[ch].status & RSTAT_ALARM_MASK) psu_ack_alarms(ch);
@@ -135,8 +170,8 @@ int main(void) {
 
     StopWatch_Init();
     display_init();
-    display_show_text(0, "OPEn 3-4", 0);
-    display_show_text(1, "CAL     ", 0);
+    display_show_text(0, "OPEn 0-5", 0);
+    display_show_text(1, "rEAdY   ", 0);
 
     wdt_arm_4s();
     nvm_init();
