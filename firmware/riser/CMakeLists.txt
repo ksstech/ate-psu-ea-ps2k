@@ -31,29 +31,7 @@ target_compile_options(lpc13xx_hal PUBLIC
     -Wno-unused-parameter
 )
 
-add_executable(riser_open.elf
-    startup_riser.c
-    main.c
-)
-target_include_directories(riser_open.elf PRIVATE "${UE_RISER_DIR}")
-target_link_libraries(riser_open.elf PRIVATE lpc13xx_hal)
-target_link_options(riser_open.elf PRIVATE
-    -mcpu=cortex-m3
-    -mthumb
-    -Os
-    -Wl,--gc-sections
-    -Wl,--no-warn-rwx-segments
-    --specs=nano.specs
-    --specs=nosys.specs
-    -T "${CMAKE_SOURCE_DIR}/lpc1315_ram.ld"
-    -Wl,-Map=${CMAKE_BINARY_DIR}/riser_open.map
-)
-add_custom_command(TARGET riser_open.elf POST_BUILD
-    COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:riser_open.elf> ${CMAKE_BINARY_DIR}/riser_open.bin
-    COMMAND ${CMAKE_SIZE} $<TARGET_FILE:riser_open.elf>
-    COMMENT "Generating RAM-bootable LPC1315 riser_open.bin"
-)
-
+# Legacy RAM-boot target retired in L13 (OpenRiser runs permanently from internal LPC1315 Flash)
 add_executable(riser_open_flash.elf
     startup_riser.c
     main.c

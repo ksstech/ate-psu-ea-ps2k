@@ -57,7 +57,8 @@ def main() -> int:
         states = p.query_block("DIAG:STATE?")
         for ln in risers:
             print("  DIAG:", ln)
-            assert "fw=504" in ln and "err=0" in ln
+            m = __import__("re").search(r"fw=(\d+)", ln)
+            assert m and int(m.group(1)) >= 504 and "err=0" in ln, f"Unexpected riser: {ln}"
         for ln in states[:2]:
             print("  STAT:", ln)
             assert "rxerr=0" in ln
@@ -237,7 +238,8 @@ def main() -> int:
         try:
             for ln in p.query_block("DIAG:RISER?"):
                 print("  COLD DIAG:", ln)
-                assert "fw=504" in ln and "err=0" in ln
+                m = __import__("re").search(r"fw=(\d+)", ln)
+                assert m and int(m.group(1)) >= 504 and "err=0" in ln, f"Unexpected riser: {ln}"
             for ln in p.query_block("DIAG:STATE?")[:2]:
                 print("  COLD STAT:", ln)
                 assert "rxerr=0" in ln

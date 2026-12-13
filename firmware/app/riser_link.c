@@ -1,7 +1,4 @@
 #include "riser_link.h"
-#ifndef RISER_FLASH_BOOT
-#include "riser_isp_boot.h"
-#endif
 #include "nvm_store.h"
 #include "keypad.h"
 #include "scpi.h"
@@ -342,7 +339,6 @@ void riser_link_init(void) {
 
     bool booted_ram[2] = { false, false };
     uint8_t isp_err[2] = { 0, 0 };
-#ifdef RISER_FLASH_BOOT
     // Boot both LPC1315 risers directly from internal Flash (< 360 ms total)
     for (uint8_t ch = 0; ch < 2; ch++) {
         riser_reset(ch, false);
@@ -362,10 +358,6 @@ void riser_link_init(void) {
     wdt_feed();
     uart_flush(0);
     uart_flush(1);
-#else
-    // Legacy RAM-boot path (with automatic stock fallback)
-    riser_isp_boot_all(booted_ram, isp_err);
-#endif
 
     for (uint8_t ch = 0; ch < 2; ch++) {
         g_ch[ch].ram_booted = booted_ram[ch];

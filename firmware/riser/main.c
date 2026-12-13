@@ -7,7 +7,7 @@
 const uint32_t OscRateIn = 12000000;
 const uint32_t ExtRateIn = 0;
 
-#define RISER_OPEN_FW_VER 506U   // 0x01FA = OpenRiser v5.06 (H1/H2/M1/M2/L1/L2/L12/L14/A5 safety hardening)
+#define RISER_OPEN_FW_VER 507U   // 0x01FB = OpenRiser v5.07 (M6 pre-median 180 Hz peaks + M7 zeroed-ref slew start)
 
 // Status bits (exact match with stock V4.06 0x17 frame)
 #define RSTAT_OUT_ON      (1U << 0)
@@ -64,6 +64,7 @@ static volatile uint16_t s_i_peak       = 0; // Latched peak current raw
 static volatile bool     s_peak_armed   = false;
 static volatile bool     s_peak_reset   = false;
 static uint32_t          s_v_ramp_m     = 0; // Slew accumulator in milli-counts (raw * 1000)
+static uint8_t           s_slew_holdoff = 0; // M7: 3-pass (~16.5 ms) RC discharge holdoff before PIO0_17 ON
 static uint32_t          s_i_pcap_q8    = 0; // IIR-damped power-foldback current cap (raw << 8)
 
 static volatile uint32_t s_ms           = 0;
@@ -236,7 +237,7 @@ static uint16_t median3(uint16_t a, uint16_t b, uint16_t c) {
     return b;
 }
 
-static uint16_t adc_sample_oversampled16(uint8_t ch) {
+static uint16_t adc_sample_oversampled16(uint8_t ch, uint16_t *raw16_out) {
     // Select channel & wait ~100 cycles for high-Z op-amp MUX settling (matches stock V4.06 0x1978)
     uint32_t cr_base = (LPC_ADC->CR & 0x0000FF00UL) | ADC_CR_CH_SEL(ch);
     LPC_ADC->CR = cr_base;
@@ -255,6 +256,7 @@ static uint16_t adc_sample_oversampled16(uint8_t ch) {
     }
     LPC_ADC->CR = cr_base;
     uint16_t raw16 = (uint16_t)((sum + 1U) >> 1);
+    if (raw16_out) *raw16_out = raw16; // M6: unfiltered 180 Hz 32x-oversampled reading
 
     // 3-sample median + shift-3 IIR smoothing (tau = 8 scans ~ 44 ms)
     s_med_hist[ch][2] = s_med_hist[ch][1];
@@ -554,6 +556,7 @@ void UART_IRQHandler(void) {
 }
 
 static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i, int32_t i_sgn,
+                                         uint16_t v_fast, uint16_t i_fast,
                                          uint16_t temp, const uint16_t os16[8]) {
     // Atomic snapshot of ISR-written control inputs
     __disable_irq();
@@ -699,17 +702,27 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
     bool prev_on    = (st & RSTAT_OUT_ON) != 0;
     bool boot_block = open_front ? sync_needed : wdt_boot;
     bool want_on    = out_req && comm_alive && !comm_lost && !boot_block && ((st & RSTAT_ALARM_MASK) == 0);
-    // Hardware zero-volt gate (exact stock V4.06 0x1F4E: PIO0_17 disabled if V_set == 0)
-    output_hw_enable(want_on && (v_set > 0));
     if (want_on) st |= RSTAT_OUT_ON;
     else         st &= (uint8_t)~RSTAT_OUT_ON;
 
-    // 7b. Programmable voltage slew-rate soft-start (bypassed immediately on OFF/alarm)
+    // 7b. Programmable voltage slew-rate soft-start (M7: keep V_set PWM=0 while OFF & delay PIO0_17 3 passes)
     uint16_t v_eff = v_set;
+    bool hw_on = want_on && (v_set > 0);
     if (!want_on) {
         s_v_ramp_m = 0;
-    } else if (v_slew_cps == 0) {
+        if (v_slew_cps > 0U) {
+            v_eff = 0U; // Keep V_set RC filter discharged while OFF
+            s_slew_holdoff = 3U;
+        } else {
+            s_slew_holdoff = 0U;
+        }
+    } else if (v_slew_cps == 0U) {
         s_v_ramp_m = (uint32_t)v_set * 1000UL;
+        s_slew_holdoff = 0U;
+    } else if (s_slew_holdoff > 0U) {
+        s_slew_holdoff--;
+        v_eff = 0U;
+        hw_on = false; // Allow RC reference to settle at 0 before enabling power stage
     } else {
         uint32_t tgt_m  = (uint32_t)v_set * 1000UL;
         uint32_t step_m = (uint32_t)v_slew_cps * dt_ms;
@@ -718,6 +731,8 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
         else                                  s_v_ramp_m  = tgt_m;
         v_eff = (uint16_t)((s_v_ramp_m + 500UL) / 1000UL);
     }
+    // Hardware zero-volt gate (exact stock V4.06 0x1F4E: PIO0_17 disabled if V_set == 0 or holdoff)
+    output_hw_enable(hw_on);
 
     // 7c. Soft constant-power foldback (critically damped shift-3 IIR, unconditionally stable)
     uint16_t i_eff = i_set;
@@ -751,18 +766,18 @@ static void eval_protections_and_control(uint32_t dt_ms, uint16_t v, uint16_t i,
     if (s_cc_mode) st |= RSTAT_CC;
     else           st &= (uint8_t)~RSTAT_CC;
 
-    // 8b. 180 Hz V_min / I_peak capture (fresh arm on OFF->ON; stays latched after trip/OFF)
+    // 8b. True 180 Hz pre-median V_min / I_peak capture (M6: fresh arm on OFF->ON; stays latched)
     if (peak_rst || (!prev_on && want_on)) {
-        if (want_on) { v_min = v; i_peak = i; peak_armed = true; }
-        else         { v_min = 0; i_peak = 0; peak_armed = false; }
+        if (want_on) { v_min = v_fast; i_peak = i_fast; peak_armed = true; }
+        else         { v_min = 0;      i_peak = 0;      peak_armed = false; }
     } else if (want_on) {
-        if (!peak_armed) { v_min = v; i_peak = i; peak_armed = true; }
+        if (!peak_armed) { v_min = v_fast; i_peak = i_fast; peak_armed = true; }
         else {
-            if (v < v_min)  v_min  = v;
-            if (i > i_peak) i_peak = i;
+            if (v_fast < v_min)  v_min  = v_fast;
+            if (i_fast > i_peak) i_peak = i_fast;
         }
-    } else if (peak_armed && i > i_peak) {
-        i_peak = i;
+    } else if (peak_armed && i_fast > i_peak) {
+        i_peak = i_fast;
     }
 
     // Publish coherent telemetry snapshot (incl. paired ADC channels A5) to UART ISR
@@ -853,7 +868,8 @@ int main(void) {
     riser_wdt_init_250ms();
 
     static const uint8_t scan_ch[5] = { 0, 1, 5, 6, 7 };
-    uint16_t os16_local[8] = { 0 };
+    uint16_t os16_local[8]  = { 0 };
+    uint16_t raw16_local[8] = { 0 };
     uint32_t last_ctrl_ms = s_ms;
 
     while (1) {
@@ -886,24 +902,28 @@ int main(void) {
             pwm_configure_timers(req_bits, s_v_set, s_i_set, s_therm_pwm);
         }
 
-        // Scan all 5 ADC channels into local buffer for coherent publication (A5)
+        // Scan all 5 ADC channels into local buffers for coherent publication (A5) & 180 Hz peaks (M6)
         for (int k = 0; k < 5; k++) {
             uint8_t ch = scan_ch[k];
-            os16_local[ch] = adc_sample_oversampled16(ch);
+            os16_local[ch] = adc_sample_oversampled16(ch, &raw16_local[ch]);
         }
 
-        int32_t vc = cal_adc_signed(CAL_VOLT_READ, os16_local[5]);
-        int32_t ic = cal_adc_signed(CAL_CURR_READ, os16_local[1]);
-        int32_t tc = cal_adc_signed(CAL_TEMP_READ, os16_local[7]);
+        int32_t vc  = cal_adc_signed(CAL_VOLT_READ, os16_local[5]);
+        int32_t ic  = cal_adc_signed(CAL_CURR_READ, os16_local[1]);
+        int32_t tc  = cal_adc_signed(CAL_TEMP_READ, os16_local[7]);
+        int32_t vfc = cal_adc_signed(CAL_VOLT_READ, raw16_local[5]);
+        int32_t ifc = cal_adc_signed(CAL_CURR_READ, raw16_local[1]);
 
-        uint16_t v_act    = (vc < 0) ? 0 : (vc > 65535 ? 65535 : (uint16_t)vc);
-        uint16_t i_act    = (ic < 0) ? 0 : (ic > 65535 ? 65535 : (uint16_t)ic);
-        uint16_t temp_cal = (tc < 0) ? 0 : (tc > 65535 ? 65535 : (uint16_t)tc);
+        uint16_t v_act    = (vc  < 0) ? 0 : (vc  > 65535 ? 65535 : (uint16_t)vc);
+        uint16_t i_act    = (ic  < 0) ? 0 : (ic  > 65535 ? 65535 : (uint16_t)ic);
+        uint16_t temp_cal = (tc  < 0) ? 0 : (tc  > 65535 ? 65535 : (uint16_t)tc);
+        uint16_t v_fast   = (vfc < 0) ? 0 : (vfc > 65535 ? 65535 : (uint16_t)vfc);
+        uint16_t i_fast   = (ifc < 0) ? 0 : (ifc > 65535 ? 65535 : (uint16_t)ifc);
 
         uint32_t now = s_ms;
         uint32_t dt  = now - last_ctrl_ms;
         last_ctrl_ms = now;
 
-        eval_protections_and_control(dt, v_act, i_act, ic, temp_cal, os16_local);
+        eval_protections_and_control(dt, v_act, i_act, ic, v_fast, i_fast, temp_cal, os16_local);
     }
 }

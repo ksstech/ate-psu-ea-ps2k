@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Drop-in native SCPI driver & optional TCP bridge for EA-PS 2342-06B OpenFW (0.4.1-ate+).
+"""Drop-in native SCPI driver for EA-PS 2342-06B OpenFW (0.4.1-ate+).
 
 Implements the EaPs2k API used by eez-ea-ps2k/psu_ps2k_bridge.py over native USB CDC SCPI,
 using single-round-trip MEAS:STAT:BOTH?, SETP:BOTH?, and PROT:BOTH? queries (< 2 ms).
@@ -278,7 +278,7 @@ def run_live_test(port: str | None) -> int:
             a2 = ps.get_actual(2)
             print(f"Live CH2 5.000V check: DMM={dm:.5f}V, driver={a2['v']:.3f}V, on={a2['on']}, CV={a2['CV']}")
             assert a2["on"] and a2["CV"] and abs(dm - 5.0) < 0.03 and abs(a2["v"] - dm) < 0.03
-        except Exception as exc:
+        except (OSError, TimeoutError) as exc:
             print(f"(DMM spot-check skipped: {exc})")
 
         ps.set_tracking(True)

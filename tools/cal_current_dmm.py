@@ -124,9 +124,10 @@ def main() -> int:
         print(f"Before CH{args.channel} ISET: {g0_iset},{o0_iset} ({src_s})")
         print(f"Before CH{args.channel} IACT: {g0_iact},{o0_iact} ({src_a})")
 
-        # Safety: verify DMM sees near-zero current with output OFF
+        # Safety: verify DMM sees near-zero current with output OFF (L8: explicit raise, never assert)
         i_off = abs(meas_idc(dmm, range_a=dmm_rng, nplc=1.0))
-        assert i_off < 0.010, f"Unexpected current with output OFF: {i_off:.4f} A"
+        if i_off >= 0.010:
+            raise RuntimeError(f"Unexpected current with output OFF: {i_off:.4f} A")
 
         # Configure safe OCP just above max_i + compliance voltage
         ocp_lim = min(6.0, max_i + 0.4)
@@ -145,7 +146,8 @@ def main() -> int:
         rows = []
         print(f"\n[1] Measuring 5-point current calibration curve on CH{args.channel}...")
         for i_set in cal_pts:
-            assert i_set <= max_i
+            if i_set > max_i:
+                raise RuntimeError(f"Calibration current {i_set} A exceeds fuse cap {max_i} A")
             p.write(f"CURR {i_set:.4f}")
             time.sleep(0.9)
             i_dmm = abs(meas_idc(dmm, range_a=dmm_rng, nplc=2.0))

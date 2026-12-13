@@ -41,8 +41,8 @@ def audit_riser_image(path: Path) -> tuple[bytes, int]:
 
     vec = struct.unpack_from("<8I", raw, 0)
     msp, reset_isr = vec[0], vec[1]
-    if not (0x10000100 <= msp <= 0x10002000):
-        raise ValueError(f"ABORT: MSP 0x{msp:08X} outside LPC1315 SRAM")
+    if not (0x10000100 <= msp <= 0x10001FE0):
+        raise ValueError(f"ABORT: MSP 0x{msp:08X} outside LPC1315 SRAM (0x10000100..0x10001FE0)")
     if (reset_isr & 1) == 0 or not (0x0000 < reset_isr < len(raw)):
         raise ValueError(f"ABORT: ResetISR 0x{reset_isr:08X} invalid Thumb address")
     if (sum(vec) & 0xFFFFFFFF) != 0:
@@ -100,8 +100,9 @@ def flash_riser(ch: int, bin_path: Path, port: str | None = None,
         print(f"Erasing CH{ch} Flash Sectors 0..7 (32 KB, EEPROM untouched)...")
         send_expect_ok(ser, f"RISER:ERASE {ch} 7", timeout=6.0)
 
-        print(f"Programming {pages} pages (256 B each, CRC-16 + NO CRP guarded)...")
-        for idx in range(pages):
+        print(f"Programming {pages} pages (256 B each, page 0 written LAST, CRC-16 + NO CRP guarded)...")
+        order = list(range(1, pages)) + [0]  # L7: write vector table page 0 last
+        for done, idx in enumerate(order, start=1):
             addr = idx * 256
             page = data[addr:addr + 256]
             crc16 = crc16_ccitt(page)
@@ -114,9 +115,9 @@ def flash_riser(ch: int, bin_path: Path, port: str | None = None,
                     if attempt == 0 and "CRC16" in str(exc):
                         continue
                     raise
-            if (idx + 1) % 8 == 0 or (idx + 1) == pages:
-                pct = (idx + 1) * 100 // pages
-                print(f"  0x{addr:04X} ({idx + 1}/{pages} pages, {pct}%)")
+            if done % 8 == 0 or done == pages:
+                pct = done * 100 // pages
+                print(f"  0x{addr:04X} ({done}/{pages} pages, {pct}%)")
 
         print(f"Reading back & verifying all {len(data)} B over ISP (CRC-32 + NO CRP)...")
         ver = send_expect_ok(ser, f"RISER:VERIFY {ch} {len(data):X} {crc32:08X}", timeout=25.0)

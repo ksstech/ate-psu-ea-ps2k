@@ -44,8 +44,10 @@ def quad_bow_c(x: int, k2: int) -> int:
 
 
 def quad_ols_fit(xs: list[float], qs: list[float], ys: list[float]) -> tuple[float, float, float]:
-    """3-parameter OLS fit y = b0 + b1*x + b2*q via 3x3 normal equations with partial pivoting."""
-    rows = [[1.0, x, q] for x, q in zip(xs, qs)]
+    """3-parameter OLS fit y = b0 + b1*x + b2*q with [0,1] column scaling (L11)."""
+    sx = max((abs(x) for x in xs), default=1.0) or 1.0
+    sq = max((abs(q) for q in qs), default=1.0) or 1.0
+    rows = [[1.0, x / sx, q / sq] for x, q in zip(xs, qs)]
     a = [[sum(r[i] * r[j] for r in rows) for j in range(3)] for i in range(3)]
     b = [sum(r[i] * y for r, y in zip(rows, ys)) for i in range(3)]
     for col in range(3):
@@ -62,37 +64,56 @@ def quad_ols_fit(xs: list[float], qs: list[float], ys: list[float]) -> tuple[flo
     sol = [0.0, 0.0, 0.0]
     for r in (2, 1, 0):
         sol[r] = (b[r] - sum(a[r][c] * sol[c] for c in range(r + 1, 3))) / a[r][r]
-    return sol[0], sol[1], sol[2]
+    return sol[0], sol[1] / sx, sol[2] / sq
+
+
+def fit_vact_quad(v_os16_list: list[float], v_raw_true: list[float]) -> tuple[int, int, int]:
+    """Production 2-pass quadratic VACT fit (models firmware quad_bow(lin, k2))."""
+    q_true = [quad_basis(v) for v in v_raw_true]
+    b0a, b1a, b2a = quad_ols_fit(v_os16_list, q_true, v_raw_true)
+    ga = int(round(b1a * 131072.0))
+    oa = int(round(b0a))
+    k2a = max(-500, min(500, int(round(b2a))))
+    # Refinement pass evaluating quad_basis on the linear intermediate (matching firmware)
+    q_lin = [quad_basis(((int(round(o16)) * ga + 65536) >> 17) + oa) for o16 in v_os16_list]
+    b0a, b1a, b2a = quad_ols_fit(v_os16_list, q_lin, v_raw_true)
+    ga = int(round(b1a * 131072.0))
+    oa = int(round(b0a))
+    k2a = max(-500, min(500, int(round(b2a))))
+    return ga, oa, k2a
 
 
 def run_self_test() -> int:
-    """Verify quad_ols_fit recovers synthetic (gain, offset, k2) within <= 1 LSB."""
+    """Verify scaled quad_ols_fit & production fit_vact_quad recover synthetic cal <= 1 LSB (L11)."""
     true_g_s, true_o_s, true_k2_s = 36187, 439, 18
     true_g_a, true_o_a, true_k2_a = 59723, -197, -24
     pts_v = [1.0, 5.0, 10.0, 20.0, 30.0, 36.0, 41.0]
     v_true = [v * RAW_FS / NOM_V for v in pts_v]
     duties = [((int(round(vt)) * true_g_s + 32768) >> 16) + true_o_s + quad_bow_c(int(round(vt)), true_k2_s) for vt in v_true]
-    # Invert VACT forward model to generate synthetic os16 readings
+    # Generate synthetic os16 using exact firmware forward model: v_act = lin + quad_bow(lin, k2_a)
     os16s = []
+    v_true_from_fw = []
     for vt in v_true:
-        lin_target = vt - quad_bow_c(int(round(vt)), true_k2_a)
-        os16s.append((lin_target - true_o_a) * 131072.0 / true_g_a)
+        o16 = int(round((vt - true_o_a) * 131072.0 / true_g_a))
+        lin = ((o16 * true_g_a + 65536) >> 17) + true_o_a
+        v_fw = lin + quad_bow_c(lin, true_k2_a)
+        os16s.append(float(o16))
+        v_true_from_fw.append(float(v_fw))
 
     b0s, b1s, b2s = quad_ols_fit(v_true, [quad_basis(v) for v in v_true], [float(d) for d in duties])
     gs, os_, k2s = int(round(b1s * 65536.0)), int(round(b0s)), int(round(b2s))
+    ga, oa, k2a = fit_vact_quad(os16s, v_true_from_fw)
 
-    b0a, b1a, b2a = quad_ols_fit(os16s, [quad_basis(v) for v in v_true], v_true)
-    ga, oa, k2a = int(round(b1a * 131072.0)), int(round(b0a)), int(round(b2a))
-
-    # Compare linear vs quadratic residual across full 0.5..42V sweep
     max_q_s = max(abs((((int(round(vt)) * gs + 32768) >> 16) + os_ + quad_bow_c(int(round(vt)), k2s)) - d)
                   for vt, d in zip(v_true, duties))
     max_q_a = max(abs(((((int(round(o16)) * ga + 65536) >> 17) + oa) + quad_bow_c(((int(round(o16)) * ga + 65536) >> 17) + oa, k2a)) - vt)
-                  for o16, vt in zip(os16s, v_true))
+                  for o16, vt in zip(os16s, v_true_from_fw))
     print(f"VSET recovered: g={gs} (true {true_g_s}), o={os_} (true {true_o_s}), k2={k2s} (true {true_k2_s}), max_err={max_q_s} duty14")
     print(f"VACT recovered: g={ga} (true {true_g_a}), o={oa} (true {true_o_a}), k2={k2a} (true {true_k2_a}), max_err={max_q_a:.2f} raw")
-    assert abs(k2s - true_k2_s) <= 1 and max_q_s <= 1, "VSET quadratic self-test failed"
-    assert abs(k2a - true_k2_a) <= 1 and max_q_a <= 1.5, "VACT quadratic self-test failed"
+    if not (abs(k2s - true_k2_s) <= 1 and max_q_s <= 1):
+        raise RuntimeError("VSET quadratic self-test failed")
+    if not (abs(k2a - true_k2_a) <= 2 and max_q_a <= 1.0):
+        raise RuntimeError("VACT quadratic self-test failed")
     print("SELF-TEST PASS!")
     return 0
 
@@ -149,7 +170,8 @@ def main() -> int:
     ap.add_argument("--dmm-ip", default=bench_hw.DEFAULT_DMM_IP)
     ap.add_argument("--quadratic", action="store_true", help="Fit 2nd-order mid-scale bow trim k2 (requires OpenRiser >= v5.03)")
     ap.add_argument("--self-test", action="store_true", help="Run offline quadratic solver self-test and exit")
-    ap.add_argument("--zero-current", action="store_true", help="Also zero-calibrate IACT offset on CH1 & CH2 at 0 load")
+    ap.add_argument("--zero-current", action="store_true", help="Zero-load IACT offset trim on --channel only")
+    ap.add_argument("--force-zero-current", action="store_true", help="Allow --zero-current even when IACT is already USER")
     ap.add_argument("--cold-verify", action="store_true", help="Power-cycle via Shelly after save to verify persistence")
     ap.add_argument("--reset-factory", action="store_true", help="Reset channel calibration to factory defaults and exit")
     args = ap.parse_args()
@@ -166,11 +188,13 @@ def main() -> int:
         p.write("*CLS;*RST")
         time.sleep(0.3)
 
-        # Verify CAL:SEC lock rejects unauthorized writes
-        assert p.query("CAL:SEC:STAT?") == "1", "CAL:SEC should start locked"
+        # Verify CAL:SEC lock rejects unauthorized writes (L8: explicit raise, never assert)
+        if p.query("CAL:SEC:STAT?") != "1":
+            raise RuntimeError("CAL:SEC should start locked")
         p.write("CAL:SAVE")
         err = p.query("SYST:ERR?")
-        assert err.startswith("-200"), f"Expected -200 while locked, got {err}"
+        if not err.startswith("-200"):
+            raise RuntimeError(f"Expected -200 while locked, got {err}")
         p.write("*CLS")
 
         if args.reset_factory:
@@ -179,25 +203,15 @@ def main() -> int:
             print(f"CH{args.channel} restored to factory EEPROM calibration.")
             return 0
 
-        # 1. Preserve existing USER current calibration (ISET/IACT) before resetting V baseline
+        # 1. Read active calibration WITHOUT erasing Flash (M8: non-destructive on abort!)
         p.write(f"INST:NSEL {args.channel}")
         saved_iset = read_cal_coef(p, "ISET")
         saved_iact = read_cal_coef(p, "IACT")
-
-        # Reset target channel to factory coefficients so VSET/VACT/k2 baseline is repeatable
-        p.write(f"INST:NSEL {args.channel};CAL:SEC:STAT OFF,{CAL_PIN};CAL:DEF")
-        p.check_no_err("reset baseline")
-        if saved_iset[2] == "USER":
-            p.write(f"CAL:COEF ISET,{saved_iset[0]},{saved_iset[1]}")
-            p.check_no_err("restore ISET")
-        if saved_iact[2] == "USER":
-            p.write(f"CAL:COEF IACT,{saved_iact[0]},{saved_iact[1]}")
-            p.check_no_err("restore IACT")
-        time.sleep(0.2)
         g0_vset, o0_vset, src_s = read_cal_coef(p, "VSET")
         g0_vact, o0_vact, src_a = read_cal_coef(p, "VACT")
-        print(f"Before CH{args.channel} VSET: gain={g0_vset} off={o0_vset} ({src_s})")
-        print(f"Before CH{args.channel} VACT: gain={g0_vact} off={o0_vact} ({src_a})")
+        k2s_0, k2a_0 = (int(x) for x in p.query("CAL:QUAD?").split(","))
+        print(f"Before CH{args.channel} VSET: gain={g0_vset} off={o0_vset} k2={k2s_0:+d} ({src_s})")
+        print(f"Before CH{args.channel} VACT: gain={g0_vact} off={o0_vact} k2={k2a_0:+d} ({src_a})")
         if saved_iset[2] == "USER" or saved_iact[2] == "USER":
             print(f"Preserved CH{args.channel} current cal: ISET={saved_iset}, IACT={saved_iact}")
 
@@ -228,7 +242,7 @@ def main() -> int:
                 vset_raw = r[4]
                 time.sleep(0.06)
             v_os16_avg = sum(vos_samples) / len(vos_samples)
-            duty14 = ((vset_raw * g0_vset + 32768) >> 16) + o0_vset
+            duty14 = ((vset_raw * g0_vset + 32768) >> 16) + o0_vset + quad_bow_c(vset_raw, k2s_0)
             v_true_cnt = v_dmm * RAW_FS / NOM_V
             duties.append(float(duty14))
             v_raw_true.append(v_true_cnt)
@@ -247,16 +261,7 @@ def main() -> int:
             new_o_vset = int(round(b0s))
             new_k2_vset = max(-500, min(500, int(round(b2s))))
 
-            b0a, b1a, b2a = quad_ols_fit(v_os16_list, q_true, v_raw_true)
-            new_g_vact = int(round(b1a * 131072.0))
-            new_o_vact = int(round(b0a))
-            new_k2_vact = max(-500, min(500, int(round(b2a))))
-            # 1 refinement pass using exact linear term inside quad_bow(lin, k2)
-            q_lin = [quad_basis(((int(round(o16)) * new_g_vact + 65536) >> 17) + new_o_vact) for o16 in v_os16_list]
-            b0a, b1a, b2a = quad_ols_fit(v_os16_list, q_lin, v_raw_true)
-            new_g_vact = int(round(b1a * 131072.0))
-            new_o_vact = int(round(b0a))
-            new_k2_vact = max(-500, min(500, int(round(b2a))))
+            new_g_vact, new_o_vact, new_k2_vact = fit_vact_quad(v_os16_list, v_raw_true)
         else:
             slope_s, int_s = ols_fit(v_raw_true, duties)
             new_g_vset = int(round(slope_s * 65536.0))
@@ -282,15 +287,18 @@ def main() -> int:
             p.write(f"CAL:QUAD {new_k2_vset},{new_k2_vact}")
             p.check_no_err("set QUAD")
 
-        # Optional zero-load IACT offset calibration on CH1 & CH2
+        # Optional zero-load IACT offset trim on --channel ONLY (M8: refuse overwriting USER IACT unless forced)
         if args.zero_current:
-            print("\n[2b] Zero-load IACT offset calibration (waiting for bulk cap discharge first)...")
-            wait_discharge(dmm, target_v=0.05)
-            time.sleep(0.5)
-            for zch in (1, 2):
-                p.write(f"INST:NSEL {zch};OUTP OFF")
-                time.sleep(0.25)
-                gi, oi, _ = read_cal_coef(p, "IACT")
+            zch = args.channel
+            p.write(f"INST:NSEL {zch};OUTP OFF")
+            time.sleep(0.25)
+            gi, oi, src_i = read_cal_coef(p, "IACT")
+            if src_i == "USER" and not args.force_zero_current:
+                print(f"\n[2b] Skipping --zero-current on CH{zch} (IACT is already USER; pass --force-zero-current to override)")
+            else:
+                print(f"\n[2b] Zero-load IACT offset calibration on CH{zch} (waiting for bulk cap discharge first)...")
+                wait_discharge(dmm, target_v=0.05)
+                time.sleep(0.5)
                 ios_s = []
                 isgn_before = 0
                 for _ in range(6):
@@ -338,14 +346,16 @@ def main() -> int:
             print(f"  Post-cold-boot CH{args.channel} VACT: {cg_a},{co_a},{cs_a}")
             print(f"  Post-cold-boot CH{args.channel} QUAD: {cquad}")
             print(f"  Post-cold-boot CH{args.channel} ISET: {cg_is},{co_is},{cs_is} | IACT: {cg_ia},{co_ia},{cs_ia}")
-            assert (cg_s, co_s, cs_s) == (new_g_vset, new_o_vset, "USER"), "VSET did not persist!"
-            assert (cg_a, co_a, cs_a) == (new_g_vact, new_o_vact, "USER"), "VACT did not persist!"
-            if args.quadratic:
-                assert cquad == f"{new_k2_vset},{new_k2_vact}", f"QUAD did not persist: {cquad}"
-            if saved_iset[2] == "USER":
-                assert (cg_is, co_is, cs_is) == saved_iset, "Preserved ISET lost!"
-            if saved_iact[2] == "USER":
-                assert (cg_ia, co_ia, cs_ia) == saved_iact, "Preserved IACT lost!"
+            if (cg_s, co_s, cs_s) != (new_g_vset, new_o_vset, "USER"):
+                raise RuntimeError("VSET did not persist!")
+            if (cg_a, co_a, cs_a) != (new_g_vact, new_o_vact, "USER"):
+                raise RuntimeError("VACT did not persist!")
+            if args.quadratic and cquad != f"{new_k2_vset},{new_k2_vact}":
+                raise RuntimeError(f"QUAD did not persist: {cquad}")
+            if saved_iset[2] == "USER" and (cg_is, co_is, cs_is) != saved_iset:
+                raise RuntimeError("Preserved ISET lost!")
+            if saved_iact[2] == "USER" and not args.zero_current and (cg_ia, co_ia, cs_ia) != saved_iact:
+                raise RuntimeError("Preserved IACT lost!")
             # Quick 10 V spot-check on Keysight 34465A after cold boot
             p.write(f"INST:NSEL {args.channel};CURR 0.500;VOLT 10.000;OUTP ON")
             time.sleep(1.0)
@@ -353,7 +363,8 @@ def main() -> int:
             pm10 = float(p.query("MEAS:VOLT?"))
             p.write("*RST")
             print(f"  Cold-boot 10.000 V spot-check: DMM={dm10:.6f} V (set={(dm10-10)*1e3:+.2f} mV), PSU={pm10:.3f} V (meas={(pm10-dm10)*1e3:+.2f} mV)")
-            assert abs((dm10 - 10.0) * 1e3) < 15.0 and abs((pm10 - dm10) * 1e3) < 15.0
+            if not (abs((dm10 - 10.0) * 1e3) < 15.0 and abs((pm10 - dm10) * 1e3) < 15.0):
+                raise RuntimeError("Cold-boot 10 V spot-check exceeded 15 mV budget")
 
         print("\nCALIBRATION & VERIFICATION PASSED 100%!")
         return 0

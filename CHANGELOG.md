@@ -2,6 +2,31 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.21 - 2026-12-13 (Audit Increment 3: OpenRiser v5.07 M6/M7, Rigol MHO98 scope captures for H2/M7, L6 Shelly AC-cut proof, M8 & L7–L13 tooling)
+
+- **`OpenRiser v5.07` (`firmware/riser/main.c`, `6,656 / 32,768` B, `26,112` B free, `CRP@0x2FC=0xFFFFFFFF`, `CRC32=0xE4D27FFF`):**
+  - **M6 (True 180 Hz Pre-Median Peak Latch):** Exposed unfiltered 32× oversampled `raw16` from `adc_sample_oversampled16()` and routed calibrated `v_fast`/`i_fast` directly into the `V_min`/`I_peak` latch (`OBJ 0x23`), eliminating the `~44 ms` shift-3 IIR smearing on fast transients.
+  - **M7 (Zeroed-Reference Slew Soft-Start):** Held `V_set` PWM at `0` while OFF whenever `v_slew_cps > 0` and added a 3-pass (`~16.5 ms`) `PIO0_17` enable holdoff on `OFF->ON` so the analog RC reference starts completely discharged.
+- **Rigol MHO98 Oscilloscope Verification (`192.168.1.54:5555` on OUT1, `tools/test_inc3_scope.py`):**
+  - **H2:** Captured `PWM 13->12` while OFF followed by `OUTP ON @ 5.0 V` (`20 ms/div`, `Vmin = -46.1 mV`, `Vmax = 4.7914 V`; `50 ms/div`, `Vmax = 5.2133 V`, zero spike, zero dropout; `backups/scope_h2_pwm12_turnon.png`).
+  - **M7:** Captured `VOLT 10.0; VOLT:SLEW 5.0; OUTP ON` at `5 ms/div` (`10 MSa/s`, `1 Mpts`, `backups/scope_m7_slew_5msdiv.png`): ruler-linear `5 V/s` ramp from `0.225 V` residual (`Vmin = 164.8 mV`, `Vmax = 692.7 mV` across the 35 ms post-trigger window; settled `10.000 V`) with zero pre-charged step.
+  - **M6:** Verified `80 ms` setpoint dip (`10 -> 3 -> 10 V`) captured by pre-median `MEAS:PEAK?` (`V_min = 8.530 V`).
+- **`L6` Timed Shelly AC-Cut Verification (from `SYST:FWUP:ENTER A55A1234` → `0xB000` Updater `0.2.0`):**
+  - `0.3 s` AC cut: PSU bulk caps rode through (`COM10` updater stayed active).
+  - `1.0 s` AC cut: `GPREG` lost → cold-booted cleanly into `COM17` (`0.5.2-rc2` app).
+  - `4.0 s` AC cut: `GPREG` lost → cold-booted cleanly into `COM17` (`0.5.2-rc2` app).
+  - Confirms `LPC_RTC->GPREG` is not coin-cell battery-backed on PS 2342-06B; resident `updater 0.2.0` kept untouched (no manual `PS2000T` re-install needed).
+- **Tooling & Legacy Cleanup (`M8`, `L7`, `L8`, `L9`, `L10`, `L11`, `L13`):**
+  - `tools/cal_voltage_dmm.py`: Removed destructive pre-measurement `CAL:DEF` (`M8`, measures using active `VSET` + `quad_bow_c`, saves only on success), scoped `--zero-current` to `--channel` with `USER` guard (`--force-zero-current` override), added `[0, 1]` column scaling & production `fit_vact_quad()` self-test (`L11`, `max_err = 1.00 raw`), replaced safety `assert` with explicit `raise` (`L8`).
+  - `tools/cal_current_dmm.py`: Replaced OFF-current and fuse-cap `assert` checks with explicit `raise` (`L8`).
+  - `tools/flash_riser.py` & `tools/flash_front.py`: Write vector table page 0 **last** (`L7`); aligned `flash_riser.py` MSP bound to `0x10001FE0`.
+  - `tools/psu_scpi_driver.py`: Narrowed DMM spot-check catch to `(OSError, TimeoutError)` and removed unimplemented TCP bridge docstring (`L9`, `D17`).
+  - `tools/test_riser_r3.py`: Accept `fw >= 504` (`L10`, `D18`).
+  - `firmware/riser/CMakeLists.txt` & `firmware/app/riser_link.c`: Retired obsolete RAM-boot target and `#ifndef RISER_FLASH_BOOT` branch (`L13`).
+- **Files Added / Updated:**
+  - `firmware/riser/main.c`, `firmware/riser/CMakeLists.txt`, `firmware/app/riser_link.c`
+  - `tools/cal_voltage_dmm.py`, `tools/cal_current_dmm.py`, `tools/flash_riser.py`, `tools/flash_front.py`, `tools/psu_scpi_driver.py`, `tools/test_riser_r3.py`, `tools/test_inc3_scope.py`, `CHANGELOG.md`
+
 ## 0.0.20 - 2026-12-13 (Audit Increment 2: Front 0.5.2-rc2 — H3/A1 non-blocking USB TX, M3/A3 tracking, A2 remote, M4 shadow cal, M5/M9/L4 parsers, M10 OPC, L3 FLASHCFG, A4 debounce)
 
 - **Non-Blocking USB CDC TX & Line Overrun Guard (`firmware/app/usb_cdc_app.c`, `firmware/dumper/usb_cdc.h`, `firmware/app/main.c`):**

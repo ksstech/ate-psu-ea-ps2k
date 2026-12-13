@@ -93,8 +93,9 @@ def flash_binary(bin_path: Path, port: str | None, power_cycle: bool) -> int:
         if not ok:
             raise RuntimeError(f"FLASH:ERASE failed: {err}")
 
-        print(f"Programming {pages} pages (256 B each, CRC-16 + readback verified)...")
-        for idx in range(pages):
+        print(f"Programming {pages} pages (256 B each, page 0 written LAST, CRC-16 + readback verified)...")
+        order = list(range(1, pages)) + [0]  # L7: write vector table page 0 last
+        for done, idx in enumerate(order, start=1):
             addr = APP_BASE + idx * PAGE_SIZE
             page = padded[idx * PAGE_SIZE : (idx + 1) * PAGE_SIZE]
             crc16 = dump_all.crc16_ccitt(page)
@@ -109,9 +110,9 @@ def flash_binary(bin_path: Path, port: str | None, power_cycle: bool) -> int:
                 time.sleep(0.05)
             if last_err is not None:
                 raise RuntimeError(f"FLASH:WRITE failed at 0x{addr:08X}: {last_err}")
-            if (idx + 1) % 16 == 0 or (idx + 1) == pages:
-                pct = ((idx + 1) * 100) // pages
-                print(f"  0x{addr + PAGE_SIZE:05X} ({idx + 1}/{pages} pages, {pct}%)", flush=True)
+            if done % 16 == 0 or done == pages:
+                pct = (done * 100) // pages
+                print(f"  0x{addr + PAGE_SIZE:05X} ({done}/{pages} pages, {pct}%)", flush=True)
 
         print("Verifying full-image CRC-32 & header...")
         ok, vlines, err = client.send_block(f"FLASH:VERIFY {len(padded):X} {want_crc32:08X}", timeout=5.0)
