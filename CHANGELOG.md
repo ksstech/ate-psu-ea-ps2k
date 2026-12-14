@@ -1,6 +1,17 @@
 # ate-psu-ea-ps2k changelog
 
-Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
+Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.  
+**Version schemes (`G3`):** Entries in this file use repository milestone numbers (`0.0.x`), while on-device firmware versions (`SYST:FW:VER?`) follow independent component versions: Front `LPC1752` (`0.5.x`), Riser `LPC1315` (`v5.0x`), and Resident Updater (`0.2.x`).
+
+## 0.0.26 - 2026-12-14 (Audit Close-Out Housekeeping: G1–G6)
+
+- **`G1` (`docs/stage3-bench-verification.md` §6):** Recorded explicit decision that `firmware/riser/startup_riser.c:49-57` ends at IRQ 24 (ADC) because IRQs 25–31 are never enabled in NVIC; full 32-IRQ padding deferred to next riser build (`v5.09`).
+- **`G2` (`README.md`):** Documented `firmware/dumper/` as the home of shared `LPC1752` front-MCU HAL/startup files (`sysinit.c`, `board.c`, USB stack glue) plus the Stage 1 flash dumper.
+- **`G3` (`CHANGELOG.md`):** Documented the two version schemes (`0.0.x` repo milestones vs `0.5.x` / `v5.0x` / `0.2.x` MCU firmware versions) at the top of `CHANGELOG.md`.
+- **`G4` (`firmware/riser/main.c:389`):** Recorded the earlier riser PWM-bits comment fix (`10|12|13|14`) that had been applied in code without a changelog line.
+- **`G5` (`tools/test_release_051.py`):** Updated hardcoded `0.5.1` / `fw=505` assertions to accept `0.5.x` and `fw >= 505` (matching `L10`/`D18` in `tools/test_riser_r3.py`).
+- **`G6` (`docs/stage3-bench-verification.md` §6):** Recorded all remaining non-blocking open items (`NIT-1`..`NIT-5`, pending `N7` cold-soak `[I]→[V]` reading, `G1`, and future `Updater 0.2.1`) in the repository so the temporary peer-review files can be removed cleanly.
+- **Files Updated:** `CHANGELOG.md`, `README.md`, `docs/stage3-bench-verification.md`, `tools/test_release_051.py`.
 
 ## 0.0.25 - 2026-12-14 (Audit Round 5 Release: Front 0.5.5 — N16 USB Bus-Reset Recovery, N4 Line-Atomic TX, N17 Tracking Clear)
 

@@ -198,3 +198,19 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 
 ## 5. Direct Native SCPI Migration (VirtualHere USB Sharing — Zero RPi5 Gateway)
 The EA-PS 2342-06B connects to the RPi5 USB port and is shared over LAN via **VirtualHere** (retiring the old RPi5 `psu_ps2k_bridge.py` / `psu_ps2k_driver.py` gateway stack completely). Full SCPI diff and client migration checklists are in [scpi-middleware-vs-native-comparison.md](scpi-middleware-vs-native-comparison.md), and kickoff prompts (`PROMPT_EA_NATIVE_SCPI.md`) have been placed in the roots of `eez-ea-ps2k`, `ate-pdu-ext6ch`, and `ate-esp-testbed`.
+
+---
+
+## 6. Open Items & Deferred Backlog (Non-Blocking)
+
+The `0.5.5,5.08,5.08,0.2.0` release is signed off for both attended bench use and unattended ATE use. The non-blocking items below are tracked for future maintenance releases:
+
+- **USB TX / Diagnostics (`NIT-1`..`NIT-5`, next Front change):**
+  - **`NIT-1` (Discriminating `N16` counter):** Increment `s_usb_reset_cnt` and `s_usb_reset_busy_cnt` (when `s_tx_busy` was true) inside `on_usb_reset()`, report both in `DIAG:STATE?`, and test immediate-close after a slow query (e.g. `DIAG:RISER?;DIAG:RISER?`) to observe `reset_busy >= 1` `[V]`.
+  - **`NIT-2` (Overflow byte accounting):** In `usb_cdc_commit_line()`, track and add the actual byte count of an overflowed line (`> 256 B`) to `s_tx_drop_cnt` rather than fixed `TX_LINE_SZ` (no current reply exceeds `~155 B`).
+  - **`NIT-3` (Unterminated fragment guard):** At the end of `scpi_process_line()`, discard and count any staged bytes in `s_line_buf` that lacked a trailing `'\n'`.
+  - **`NIT-4` (Multi-line block replies under stall):** `DIAG:STATE?`, `DIAG:RISER?`, `DIAG:LCD?`, and `DIAG:KEYS?` are atomic per line, not per multi-line block; after a reported `txdrop` increase, clients must treat in-flight diagnostic block replies as incomplete.
+  - **`NIT-5` (RAM headroom reporting):** Include `.data + .bss` (`2,916 B` in `0.5.5`) and stack headroom below `MSP = 0x10003000` in future release build reports.
+- **Cold-Ambient NTC Verification (`N7`, when convenient):** Capture one cold-soak `DIAG:RISER?` reading (`temp` / `os16`) after standing at `<= 5 °C` to promote the `[I]` divider margin calculation to `[V]`.
+- **Riser Vector Table Padding (`G1`, next Riser build `v5.09`):** `firmware/riser/startup_riser.c:49-57` ends at IRQ 24 (ADC); LPC1315 IRQs 25–31 are never enabled in NVIC. Leaving the table at IRQ 24 is accepted for `v5.08`; pad through IRQ 31 if/when `v5.09` is built.
+- **Resident Updater (`0.2.1`, only if/when next rebuilt):** Resident `0xB000` updater `0.2.0` (`98d1d69`, `320 B` free) is untouched; any future rebuild must bump its version string to `0.2.1`, inherit `L3` (`sysinit.c` PLL0 lock-before-disconnect), add `L6` (`GPREG0` clear on entry), and report size against the `320 B` budget.

@@ -13,6 +13,7 @@ Tests:
   6. Keysight 34465A accuracy spot-check on OUT1 (1, 10, 20, 42 V) + all 8/8 USER + QUAD cal
 """
 
+import re
 import sys
 import time
 from pathlib import Path
@@ -38,13 +39,15 @@ def main() -> int:
         fwv = p.query("SYST:FW:VER?")
         print(f"  *IDN?        : {idn}")
         print(f"  SYST:FW:VER? : {fwv}")
-        assert idn == "EA-Open,PS 2342-06B,2818700657,0.5.1"
-        assert fwv == "0.5.1,5.05,5.05,0.2.0", f"Unexpected SYST:FW:VER?: {fwv}"
+        assert idn.startswith("EA-Open,PS 2342-06B,2818700657,0.5."), f"Unexpected *IDN?: {idn}"
+        parts = fwv.split(",")
+        assert len(parts) == 4 and parts[0].startswith("0.5.") and float(parts[1]) >= 5.05 and float(parts[2]) >= 5.05, f"Unexpected SYST:FW:VER?: {fwv}"
         risers = p.query_block("DIAG:RISER?")
         states = p.query_block("DIAG:STATE?")
         for ln in risers:
             print("  DIAG:", ln)
-            assert "fw=505 ram=0 err=0" in ln and "wdt=0" in ln
+            m = re.search(r"fw=(\d+)", ln)
+            assert m and int(m.group(1)) >= 505 and "ram=0 err=0" in ln and "wdt=0" in ln
         for ln in states[:2]:
             print("  STAT:", ln)
             assert "ocp_ma=1300" not in ln and "rxerr=0" in ln
@@ -140,10 +143,13 @@ def main() -> int:
 
         bench_hw.ShellyOutlet().power_cycle(off_sec=4.0, settle_sec=4.5)
         com, ser, p = hil_test.open_psu()
-        assert p.query("SYST:FW:VER?") == "0.5.1,5.05,5.05,0.2.0"
+        fwv2 = p.query("SYST:FW:VER?")
+        p2 = fwv2.split(",")
+        assert len(p2) == 4 and p2[0].startswith("0.5.") and float(p2[1]) >= 5.05 and float(p2[2]) >= 5.05
         assert p.query("OUTP:ALL?") == "0,0", "Outputs MUST boot OFF!"
         for ln in p.query_block("DIAG:RISER?"):
-            assert "fw=505 ram=0 err=0" in ln and "wdt=0" in ln
+            m = re.search(r"fw=(\d+)", ln)
+            assert m and int(m.group(1)) >= 505 and "ram=0 err=0" in ln and "wdt=0" in ln
         p.write("INST:NSEL 1")
         c1 = (p.query("VOLT?"), p.query("CURR?"), p.query("VOLT:PROT?"),
               p.query("CURR:PROT?"), p.query("VOLT:SLEW?"), p.query("POW:LIM?"))
