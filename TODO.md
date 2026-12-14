@@ -17,3 +17,11 @@
 - [ ] **`NIT-1` (Discriminating `N16` `rstbusy >= 1` `[V]`):** Run immediate-close USB bus-reset test (`DIAG:RISER?;DIAG:RISER?`, no sleep before close) and record `rstbusy >= 1` from `DIAG:STATE?`.
 - [ ] **`G1` (Riser vector table padding, `v5.09`):** Pad `firmware/riser/startup_riser.c` from IRQ 24 through IRQ 31 if/when `OpenRiser v5.09` is built.
 - [ ] **`Updater 0.2.1` (only if/when rebuilt):** Bump version string to `"0.2.1"`, inherit `L3` (`sysinit.c` Flash wait-state order), add `L6` (`GPREG0` clear on entry), and verify size against the `320 B` free budget.
+
+## Low Priority / Future Hardware & Feature Ideas
+
+- [ ] **LCD Brightness Control / Display-Off (2× Blue/White `HT1621B` Displays):** Stock `V3.02` has zero `LPC_PWM1`/`LPC_DAC` usage and `HT1621B` drives only glass segments (backlights inferred hardwired to `+5 V`/`+3.3 V` via fixed resistors). Options evaluated:
+  1. *Firmware-only (no case open):* `DISP:STAT ON|OFF` via `HT1621B` `LCD OFF` (`0b100_000000100`) + `SYS DIS` (`0b100_000000000`) — blanks white digits, blue LED backlight stays ON (~25 lines).
+  2. *Passive hardware mod:* Increase backlight series resistor(s) or fit a manual trimpot on the front-panel PCB (fixed dimming, zero EMI).
+  3. *Active MOSFET + spare `LPC1752` `PWM1` pin (recommended if opening case):* Low-side N-MOSFET (`2N7002`/`AO3400`) + `100 kΩ` pull-up to `+3.3 V` (preserves 100% stock `V3.02` brightness on rollback) driven by unused `P3.25`/`P3.26` (`PWM1.2`/`PWM1.3`, `1–5 kHz`) + SCPI `DISP:BRIT <0..100>` + NVM persistence + `HT1621` `LCD OFF` at `0%` for true dark OFF.
+  4. *External physical:* Smoked acrylic / neutral-density (ND) filter film over bezel window (zero mod).
