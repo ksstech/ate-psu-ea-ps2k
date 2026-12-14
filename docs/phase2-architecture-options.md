@@ -11,7 +11,7 @@
 
 ## 1. Architecture Options Comparison
 
-| Dimension | **Option A1:** Fork `UnifiedEngineering` (Trimmed FreeRTOS + RAM-Boot Riser) | **Option A2 (Recommended):** Fork `UnifiedEngineering` Drivers onto Bare-Metal Superloop + RAM-Boot Riser | **Option B:** Targeted Binary Patch of Stock `V3.02` | **Option C:** Hybrid Staged Rollout (Front-Only on Stock Riser → Enable RAM-Boot Riser) |
+| Dimension | **Option A1:** Fork `prior community notes` (Trimmed FreeRTOS + RAM-Boot Riser) | **Option A2 (Recommended):** Fork `prior community notes` Drivers onto Bare-Metal Superloop + RAM-Boot Riser | **Option B:** Targeted Binary Patch of Stock `V3.02` | **Option C:** Hybrid Staged Rollout (Front-Only on Stock Riser → Enable RAM-Boot Riser) |
 |---|---|---|---|---|
 | **Measured Baseline Flash (`ps2k-front.bin`)** | `23,084` B (trimmed FreeRTOS: ~`21.5 KB`) | **~`16,850` B** (drops `6.2 KB` FreeRTOS kernel) | `34,304` B (`2,560` B spare) | Same as A2 (~`14 KB` Stage 1 → ~`25 KB` Stage 2) |
 | **Projected Final Flash (w/ SCPI + Legacy Binary + Riser + Cal)** | ~`31–34 KB` (`2.8–5.8 KB` margin in `36 KB`) | **~`24–27 KB` (`9–12 KB` margin in `36 KB`!)** | Cannot fit SCPI (`2.5 KB` spare) | **~`24–27 KB`** (fits `36 KB` with `> 9 KB` spare) |
@@ -27,7 +27,7 @@
 
 ## 2. Recommendation: **Option A2 Delivered via Option C Staged Bring-Up**
 
-Adopt **Option A2** (reuse `UnifiedEngineering`'s verified hardware drivers — `display`, `keypad`, `powersupply`, `isputils`, `libusbd_175x_6x_lib.a`, and `ps2k-riser` — on a clean **bare-metal SysTick + IRQ superloop** with a reproducible `CMake + Ninja + arm-none-eabi-gcc` build) and execute it in **two safe bench stages (Option C)**:
+Adopt **Option A2** (reuse `prior community notes`'s verified hardware drivers — `display`, `keypad`, `powersupply`, `isputils`, `libusbd_175x_6x_lib.a`, and `ps2k-riser` — on a clean **bare-metal SysTick + IRQ superloop** with a reproducible `CMake + Ninja + arm-none-eabi-gcc` build) and execute it in **two safe bench stages (Option C)**:
 
 ### Why Bare-Metal (`A2`) Beats FreeRTOS (`A1`) on `LPC1752`
 1. **Huge Flash & SRAM headroom under `36 KB` / `16 KB`:** Saves **`~6.2 KB` Flash** and **`~10 KB` SRAM** compared to upstream's FreeRTOS setup — guaranteeing both **full SCPI-99 / IEEE 488.2** AND **full Legacy EA Binary (`0x00..0x48`)** coexist effortlessly inside the `36,864`-byte `REV_1.02` `PS2000T` limit with ~`10 KB` to spare.
@@ -55,6 +55,6 @@ Adopt **Option A2** (reuse `UnifiedEngineering`'s verified hardware drivers — 
 See full detailed comparisons and bootloader risk analysis in [docs/hardware-and-firmware-reference.md](hardware-and-firmware-reference.md).
 
 1. **Protocol scope decided:** **Direct native SCPI-99 over USB CDC only** — drop legacy EA binary protocol to simplify architecture and save `~1.5–2 KB` Flash.
-2. **Foundation decided:** **`UnifiedEngineering/EA-PS2000B-open-firmware` (`UE`)** as code base (using stock `V3.02` disassembly as hardware/protocol spec), starting with **Stage 3.1** (stock risers, read-only NVM, stock `0x232E:0x0018` VID/PID with modified version string, read-only diagnostics + rollback verification).
+2. **Foundation decided:** **`prior community notes` (`UE`)** as code base (using stock `V3.02` disassembly as hardware/protocol spec), starting with **Stage 3.1** (stock risers, read-only NVM, stock `0x232E:0x0018` VID/PID with modified version string, read-only diagnostics + rollback verification).
 3. **Bootloader policy recommended:** Read-only archival inspection of `0x0000..0x1FFF` / `0xB000..0xFFFF` in Stage 3.1 is safe, **never erase/reprogram Sectors 0–1** (high brick risk; `0xB000..0xDFFF` IAP provides safe access to all 48 KB if ever needed).
 4. **Remaining choice before Stage 3.1 scaffold:** Confirm **bare-metal superloop** (recommended, `~9–11 KB` Flash headroom + `> 9.5 KB` SRAM free) vs **trimmed FreeRTOS** (`~3–5 KB` Flash headroom).

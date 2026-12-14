@@ -9,7 +9,7 @@
 ## 1. Agreed Architectural Direction
 
 1. **Direct Native SCPI-99 / IEEE 488.2 over USB CDC:** Replace the RPi5 bridge software (`psu_ps2k_bridge.py`) directly on the PSU. **Drop the legacy EA binary protocol** to remove unnecessary complexity, protocol auto-detection, and 50 ms telegram pacing overhead (saving `~1.5–2 KB` Flash).
-2. **Code Foundation:** Build on **`UnifiedEngineering/EA-PS2000B-open-firmware` (`UE`, `4b29e41`, GPLv3)** using our stock `V3.02` disassembly strictly as a clean-room hardware/protocol verification reference.
+2. **Code Foundation:** Build on **`prior community notes` (`UE`, `4b29e41`, GPLv3)** using our stock `V3.02` disassembly strictly as a clean-room hardware/protocol verification reference.
 3. **USB Identity:** Retain stock **`VID = 0x232E`**, **`PID = 0x0018`** (verified at `0x9F70` in `V3.02`; final choice deferred until needed), with a clearly modified firmware version string in `*IDN?` to distinguish custom firmware from stock.
 4. **NVM Baseline:** Keep all factory NVM (`FLASH_CAL` at `0xE000` and riser `LPC1315` factory EEPROM) **100% read-only** during initial bring-up, sticking to `UE`'s baseline before introducing wear-limited user calibration/setpoint persistence.
 5. **Safest Reversible Bring-Up:** Start with **Stage 3.1** (front-panel proof-of-life talking to stock risers, read-only diagnostics, verified rollback to `backups/ps2342-06b_v3.02_stock.bin`) before enabling custom RAM-booted risers in Stage 3.2.

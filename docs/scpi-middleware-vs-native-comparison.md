@@ -15,9 +15,9 @@
 Retiring the RPi5 middleware (`psu_ps2k_bridge.py`) eliminates three layers of fragility (Linux udev/USB autosuspend, Python binary protocol translation, and RPi5 service uptime), **but introduces two fundamental shifts** that must be handled cleanly in both `ate-pdu-ext6ch` and `eez-ea-ps2k`:
 
 ### 1.1 Target Architecture: RPi5 Option B2 (`ser2net` Raw `:5025` + VirtualHere, Zero SCPI Middleware)
-- The **EA-PS 2342-06B** (`VID=0x232E, PID=0x0018`, USB CDC-ACM IAD `0xEF/0x02/0x01`, `USB_CONFIG_SELF_POWERED`, Serial `"PS2342OPEN"`) connects to the RPi5 (`vh-rp5` / `192.168.1.6`) via USB. The legacy Python binary-protocol gateway stack (`ate-psu-ps2k-bridge.service`, `ate-psu-ps2k-monitor.*`, `/opt/ate-psu-ps2k/`) is **retired**.
+- The **EA-PS 2342-06B** (`VID=0x232E, PID=0x0018`, USB CDC-ACM IAD `0xEF/0x02/0x01`, `USB_CONFIG_SELF_POWERED`, Serial `"PS2342OPEN"`) connects to the RPi5 (`vh-rp5` / `<rpi-host>`) via USB. The legacy Python binary-protocol gateway stack (`ate-psu-ps2k-bridge.service`, `ate-psu-ps2k-monitor.*`, `/opt/ate-psu-ps2k/`) is **retired**.
 - **RPi5 Option B2 (dual one-at-a-time raw transport):**
-  - **TCP (`192.168.1.6:5025`):** `ser2net` (`tcp(nodelay=true),5025` ↔ `/dev/ate-psu-ps2k`, `115200n81,local`, `max-connections: 1`, `kickolduser: false`, `timeout: 30`, zero protocol translation). Opens `/dev/ate-psu-ps2k` only while a TCP client is connected (`ate-pdu-ext6ch` in `sclTR_TCP` mode or EEZ Studio TCP).
+  - **TCP (`<rpi-host>:5025`):** `ser2net` (`tcp(nodelay=true),5025` ↔ `/dev/ate-psu-ps2k`, `115200n81,local`, `max-connections: 1`, `kickolduser: false`, `timeout: 30`, zero protocol translation). Opens `/dev/ate-psu-ps2k` only while a TCP client is connected (`ate-pdu-ext6ch` in `sclTR_TCP` mode or EEZ Studio TCP).
   - **USB (VirtualHere `vh-rp5:7575`):** `232e/18` is un-ignored so workstations can attach the PSU as a local COM/`ttyACM` port whenever `:5025` is idle (`PSU:LINK OFF`) for direct USB flashing/calibration or EEZ Studio Serial.
 - Every client (**`eez-ea-ps2k` / EEZ Studio** and **`ate-pdu-ext6ch`**) speaks **pure native SCPI-99 directly to the PSU firmware (`0.5.6`)** without any middleware translation.
 

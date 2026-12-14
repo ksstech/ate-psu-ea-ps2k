@@ -3,13 +3,13 @@
 **Date:** 2026-12-12  
 **Analyzed Image:** `backups/ps2342-06b_v3.02_stock.bin` (`36,864` bytes, SHA-256 `0DAEEC014DDD746D090F0ABEF60111E19570B40413E7685839924AF78DD3D699`)  
 **Tooling:** `arm-none-eabi-objdump` (`GNU Binutils 2.43.1`, ARM Thumb-2, `--adjust-vma=0x2000`) + Python analysis scripts  
-**Reference Audited:** `reference/EA-PS2000B-open-firmware` (commit `4b29e41`)
+**Reference Audited:** `third_party/lpcopen` (commit `4b29e41`)
 
 ---
 
 ## 1. Binary Layout, Clocks & `FLASH_CAL` Verification
 
-| Property | Verified Value in Stock `V3.02` | Matches `UnifiedEngineering`? |
+| Property | Verified Value in Stock `V3.02` | Matches `prior community notes`? |
 |---|---|---|
 | Compiler / Runtime | ARMCC/Keil (`__scatterload` at `0x20CC`, `__decompress1` LZ77 at `0x2100`, `__scatterload_zeroinit` at `0x215C`) | Toolchain differs (MCUXpresso/GCC), binary ABI compatible |
 | Application Flash Window | `0x00002000..0x0000AFFF` (`36,864` bytes = `36 KB`; `34,304` bytes used, `2,560` bytes `0xFF` free) | **Differs:** upstream `.cproject` assumes `48 KB` (`0xC000`). **Hard cap on this unit is `36 KB` (`0x9000`).** |
@@ -22,9 +22,9 @@
 
 ## 2. GPIO Pinout & Peripheral Verification (`0x5BA0`)
 
-Every active pin configured in `0x5BA0` matches `reference/EA-PS2000B-open-firmware/ps2k-front/src/gpiomap.h` **1-to-1**:
+Every active pin configured in `0x5BA0` matches `third_party/lpcopen/ps2k-front/src/gpiomap.h` **1-to-1**:
 
-| Port | Stock `V3.02` Verified Register Config | `UnifiedEngineering/gpiomap.h` Mapping |
+| Port | Stock `V3.02` Verified Register Config | `prior community notes/gpiomap.h` Mapping |
 |---|---|---|
 | **Port 0** | `DIR` includes `P0.6, P0.7` (`HC244#2` enables); `IO0IntEnR = [1, 10, 11, 17, 18, 22]`, `IO0IntEnF = [0, 1, 8, 9, 10, 17, 22]` | CH1 Preset (`P0.0`), On/Off (`P0.8`), Tracking (`P0.9`), CH1 V/I Encoders & Pushbuttons (`P0.1,10,11,17,18,22`), `UART0` (`P0.2/3`), `UART1` (`P0.15/16`), USB (`P0.29/30`) |
 | **Port 1** | `DIR` includes `P1.1, P1.4, P1.8, P1.9, P1.10, P1.14, P1.15, P1.29` | HT1621 LCD SPI (`CS0=P1.1`, `RD=P1.4`, `CLK=P1.8`, `DAT=P1.9`, `CS1=P1.10`), CH1 Riser `RESET=P1.14` / `ISP=P1.15`, Tracking LED `P1.29`, USB VBUS `P1.30` |
@@ -53,7 +53,7 @@ Every active pin configured in `0x5BA0` matches `reference/EA-PS2000B-open-firmw
 
 All 22 undocumented objects are gated behind a factory service-mode flag (`bit 2` of `ch_state[ch].status1`, checked in `0x3E50` at `0x3E66`):
 
-- **`0x50..0x58` (`80..88`, 9 objects per channel):** Read/write 8-byte (`uint32_t gain`, `int32_t offset`) calibration records stored at RAM `0x100000E8 + (ch*9 + (obj - 0x50)) * 8` and forwarded directly to riser UART objects **`0x0C..0x14`** (`obj - 0x44` at `0x47B6`). This confirms the `pc obj 0x50..0x58` comments in `UnifiedEngineering/powersupply.h`.
+- **`0x50..0x58` (`80..88`, 9 objects per channel):** Read/write 8-byte (`uint32_t gain`, `int32_t offset`) calibration records stored at RAM `0x100000E8 + (ch*9 + (obj - 0x50)) * 8` and forwarded directly to riser UART objects **`0x0C..0x14`** (`obj - 0x44` at `0x47B6`). This confirms the `pc obj 0x50..0x58` comments in `prior community notes/powersupply.h`.
 - **`0x95..0x99` (`149..153`, 5 objects):** Factory/service unlock & control objects (`0x96` checks a 4-byte vendor service key to set `bit 2`; `0x97`/`0x98`/`0x99` handle service commands/persistence). *(Vendor service key values are intentionally not extracted or documented per project guardrails.)*
 - **`0xA0..0xA7` (`160..167`, 8 objects via `TBH` at `0x3FB8`):** Service-gated configuration/diagnostic objects.
 
@@ -65,8 +65,8 @@ All 22 undocumented objects are gated behind a factory service-mode flag (`bit 2
 
 - **Baud rate & framing:** **`500,000 bps`** (`0x39FC`), `8-N-1`, 8-bit additive checksum (`0x4F14`).
 - **Packet headers (`0x2C4A..0x2C60`, `0x4FF4..0x505E`):**
-  - `0x16` TX (`0x6364`): `[0x16, status2_onoff, Vset_hi, Vset_lo, Iset_hi, Iset_lo, cksum]` — **byte-for-byte identical** to `UnifiedEngineering/powersupply.c:256`.
-  - `0x17` RX (`0x8348`): `[0x17, riser_status, Vact_hi, Vact_lo, Iact_hi, Iact_lo, extra, cksum]` — **byte-for-byte identical** to `UnifiedEngineering/powersupply.c:116` and `ps2k-riser.c:180`.
+  - `0x16` TX (`0x6364`): `[0x16, status2_onoff, Vset_hi, Vset_lo, Iset_hi, Iset_lo, cksum]` — **byte-for-byte identical** to `prior community notes/powersupply.c:256`.
+  - `0x17` RX (`0x8348`): `[0x17, riser_status, Vact_hi, Vact_lo, Iact_hi, Iact_lo, extra, cksum]` — **byte-for-byte identical** to `prior community notes/powersupply.c:116` and `ps2k-riser.c:180`.
   - `0x82` / `0x8x` (`0x5014`): Get/Set riser objects `0x00..0x16` (23-entry descriptor table at `0x9FF0` for CH1, `0xA164` for CH2):
     - `0x00`: Riser model (`13` B, `"PS2000_LT"`), `0x01`: Riser FW version (`2` B), `0x02`: Riser HW rev (`2` B)
     - `0x03`: OVP (`2` B, RW), `0x04`: OCP (`2` B, RW)
@@ -89,13 +89,13 @@ In the front-panel display formatter (`0x83F8`), after computing `val = (nom * 1
 udiv r5, r5, step_quantum   ; integer floor division
 muls r5, step_quantum       ; zeroes out sub-quantum digits
 ```
-confirming the exact trailing-digit truncation bug documented by `UnifiedEngineering`.
+confirming the exact trailing-digit truncation bug documented by `prior community notes`.
 
 ---
 
-## 5. Gap Audit: Stock `V3.02` vs `UnifiedEngineering/EA-PS2000B-open-firmware`
+## 5. Gap Audit: Stock `V3.02` vs `prior community notes`
 
-| Capability | Stock `V3.02` (Front + Stock Riser) | `UnifiedEngineering` (`4b29e41`) | Target Custom Firmware |
+| Capability | Stock `V3.02` (Front + Stock Riser) | `prior community notes` (`4b29e41`) | Target Custom Firmware |
 |---|---|---|---|
 | **Front-panel Flash fit (`<= 36 KB` `0x9000` on our `REV_1.02`)** | `34,304` B (fits `36 KB` with `2.5 KB` spare) | Upstream `.cproject` targets `48 KB`; includes FreeRTOS + USBD + embedded `ps2k-riser.bin` — **must budget tightly to fit `<= 36 KB`!** | **Mandatory `<= 36,864` B** (verify exact size in Phase 2/3; bare-metal or trimmed FreeRTOS + compact USB/SCPI) |
 | **Front↔Riser UART (`500 kbps`, `0x16`/`0x17`/`0x82`)** | Full (`0x00..0x16` incl. OVP/OCP/Cal) | Basic (`0x16`/`0x17` + get `0x03/0x04/0x09/0x0A`; **no set OVP/OCP/Cal yet**) | Complete (`0x16`/`0x17` + OVP/OCP/OPP/OTP + user cal sync + raw ADC debug query) |

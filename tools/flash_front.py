@@ -126,7 +126,7 @@ def flash_binary(bin_path: Path, port: str | None, power_cycle: bool) -> int:
 
         if power_cycle:
             ser.close()
-            print("Power-cycling PSU via Shelly PowerStrip 4 (192.168.1.61 switch:3)...")
+            print("Power-cycling PSU via Shelly PowerStrip 4 (<shelly-ip> switch:3)...")
             bench_hw.ShellyOutlet().power_cycle(off_sec=4.0, settle_sec=3.5)
         else:
             print("Sending soft REBOOT...")

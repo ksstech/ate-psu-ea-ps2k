@@ -12,9 +12,9 @@
 
 ---
 
-## 1. Executive Summary: How Stage 2 Differs from Initial Research (Phase 0–2 & `UnifiedEngineering`)
+## 1. Executive Summary: How Stage 2 Differs from Initial Research (Phase 0–2 & `prior community notes`)
 
-Stage 1 live captures and Stage 2 full disassembly confirmed our core hardware map while uncovering **8 high-impact facts that revise or correct earlier Phase 0–2 assumptions and `UnifiedEngineering` (`UE`) findings**:
+Stage 1 live captures and Stage 2 full disassembly confirmed our core hardware map while uncovering **8 high-impact facts that revise or correct earlier Phase 0–2 assumptions and `prior community notes` (`UE`) findings**:
 
 | Topic | Initial Research / `UE` Assumption | Stage 2 Verified Reality (Live Silicon + Disassembly) | Architectural Impact |
 |---|---|---|---|

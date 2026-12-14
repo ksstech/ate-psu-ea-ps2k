@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-12  
 **Target Unit:** EA-PS 2342-06B, Article `39200120`, S/N `2818700657`, Stock FW `V3.02 05.12.12`  
-**Audited Open-Source Codebase:** `reference/EA-PS2000B-open-firmware` (`UnifiedEngineering`, HEAD `4b29e41`, GPLv3)
+**Audited Open-Source Codebase:** `third_party/lpcopen` (`prior community notes`, HEAD `4b29e41`, GPLv3)
 
 ---
 
@@ -10,7 +10,7 @@
 
 ### 1.1 Front-Panel MCU: NXP `LPC1752FBD80` (`64 KB` Flash / `16 KB` SRAM)
 
-- **Physical part verified:** `reference/EA-PS2000B-open-firmware/images/front-mcu.jpg` clearly shows IC `V1` marked **`NXP LPC1752FBD80`** (LQFP80) next to `12.000 MHz` crystal `X400` and two `HC244` buffers.
+- **Physical part verified:** `third_party/lpcopen/images/front-mcu.jpg` clearly shows IC `V1` marked **`NXP LPC1752FBD80`** (LQFP80) next to `12.000 MHz` crystal `X400` and two `HC244` buffers.
 - **Confirmed on our Dec 2012 `V3.02` binary:**
   - `Initial_MSP = 0x10001898` (inside `LPC1752` 16 KB main SRAM `0x10000000..0x10003FFF`; note `LPC1752` has no AHB SRAM banks).
   - Exact 33-IRQ `LPC175x` vector table (`IRQ0..32`), `12 MHz` crystal (`0x2A58`), `FLASH_CAL` at **`0x0000E000`** (Sector 14, second-to-last 4 KB sector of a 64 KB Flash part).
@@ -29,7 +29,7 @@ The physical `LPC1752` has **64 KB Flash** (16 × 4 KB sectors), mapped as follo
 | `0xE000..0xEFFF` | Sector 14 | **4 KB** | **`FLASH_CAL`** (factory model, S/N, article, nominal V/I/P, display steps — **never erase**) |
 | `0xF000..0xFFFF` | Sector 15 | **4 KB** | Top 4 KB sector (unreferenced in `V3.02`; inspect via firmware before assuming free) |
 
-**Key takeaway:** The MCU **does** have 64 KB Flash (48 KB between bootloader and `FLASH_CAL`), **but** any firmware installed via the non-destructive `PS2000T` drag-and-drop bootloader on this `REV_1.02` unit **must be `<= 36,864` bytes** because the bootloader hardcodes the synthetic FAT12 volume capacity to `36,864` bytes. (As proven in §4 below, `36 KB` is more than enough — even full `UnifiedEngineering` + FreeRTOS + USBD + embedded riser compiles to only **`23,084` bytes**, leaving **`13.5–20 KB`** free!)
+**Key takeaway:** The MCU **does** have 64 KB Flash (48 KB between bootloader and `FLASH_CAL`), **but** any firmware installed via the non-destructive `PS2000T` drag-and-drop bootloader on this `REV_1.02` unit **must be `<= 36,864` bytes** because the bootloader hardcodes the synthetic FAT12 volume capacity to `36,864` bytes. (As proven in §4 below, `36 KB` is more than enough — even full `prior community notes` + FreeRTOS + USBD + embedded riser compiles to only **`23,084` bytes**, leaving **`13.5–20 KB`** free!)
 
 ### 1.3 Riser MCUs: NXP `LPC1315` (`32 KB` Flash / `8 KB` SRAM / `2 KB` EEPROM)
 - Each channel riser (`PS2000_LT/05`) uses an `LPC1315` (confirmed on 2018 hardware; Phase 3 Stage 2 will verify ISP `Read Part ID` on our Dec 2012 risers over `UART0`/`UART1` before running RAM-booted code).
@@ -43,7 +43,7 @@ Every public archive and community source was searched:
 
 | Source Searched | Result | Verified Notes |
 |---|---|---|
-| **GitHub** (API repo search across all 13 `PS2000B`/`PS2342`/`PS2384` repos + `UnifiedEngineering` issues/PRs/forks) | **Not found** | Sole fork `eldarmahmudov/EA-PS2000B-open-firmware` has **0 commits** beyond `4b29e41`. Issue #1 (`ammaree`) confirms `V3.06` was never uploaded and EA dropped legacy pre-2020 PS 2000 B support after *EA Power Control* v2.20. |
+| **GitHub** (API repo search across all 13 `PS2000B`/`PS2342`/`PS2384` repos + `prior community notes` issues/PRs/forks) | **Not found** | Sole fork `eldarmahmudov/prior community notes` has **0 commits** beyond `4b29e41`. Issue #1 (`ammaree`) confirms `V3.06` was never uploaded and EA dropped legacy pre-2020 PS 2000 B support after *EA Power Control* v2.20. |
 | **Wayback Machine — `elektroautomatik.de/de/firmwares.html` (2018-06-12)** | **Not hosted standalone** | Page listed `psb9000`, `ps9000`, `psi9000`, `ps5000`, `elr5000`, `elr9000`, `ps8000`, `psi8000`, `el3000`, `el9000`, plus `firmware_updates.upd` — **no standalone `PS 2000 B` entry**. |
 | **Wayback Machine — `firmware_updates.upd` (2018-04-12)** | **Encrypted + predates `V3.06`** | First 256 B verified `PK\x03\x04` with WinZip AES-256 encryption (`method=99`, `AE\x03`, entry `96230054_FW-RP-FPGA_V1.6.0.bit`); archive is encrypted for *EA Power Control* and predates Dec 2018 `V3.06` (per project guardrails, no decryption/bypass attempted). |
 | **Wayback Machine — `elektroautomatik.com` (`easyps2000`, `ea-power-control`, `ps2000b-soft.html`)** | **Installers not archived** | Pages linked `/wp-content/uploads/EasyPS2000_Software.zip` and `/wp-content/uploads/EA_Power_Control.zip`, but Wayback has `0` snapshots of those `.zip` blobs. |
@@ -54,9 +54,9 @@ Every public archive and community source was searched:
 
 ---
 
-## 3. Complete Source-Code Audit of `UnifiedEngineering/EA-PS2000B-open-firmware` (`4b29e41`)
+## 3. Complete Source-Code Audit of `prior community notes` (`4b29e41`)
 
-### 3.1 Critical Bootloader Quirk Verified Across Both Stock `V3.02` & `UnifiedEngineering`
+### 3.1 Critical Bootloader Quirk Verified Across Both Stock `V3.02` & `prior community notes`
 
 In `ps2k-front/src/cr_startup_lpc175x_6x.c` (lines 66–88), Werner documented that the EA `PS2000T` bootloader **jumps directly to `0x00002000 | 1` as Thumb code** instead of reading `*(uint32_t*)0x2004`:
 - **Cross-verified against our `V3.02` binary:** All 49 words in `0x2000..0x20C3` of stock `V3.02` decode as harmless `movs`/`adds`/`asrs` instructions (`0x00002xxx`/`0x00003xxx`) that slide straight into `0x20C4: bl 0x20cc` (`__scatterload`).

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Increment 2 live bench verification (Front 0.5.2-rc2 + OpenRiser v5.06).
 
-Wiring expected: PSU OUT2 connected to Keysight 34465A DCV (192.168.1.51:5025).
+Wiring expected: PSU OUT2 connected to Keysight 34465A DCV (<dmm-ip>:5025).
 Verifies H3/A1 (12 s USB host read-stall), M3/A3 (tracking contract), A2 (remote
 consistency), M4 (shadow cal vs *SAV across reboot), M5 (parser overflow/unit),
 M9 (>199-byte line overrun -> -363), L4 (8-entry -350 error queue), M10/R3 (*OPC?).

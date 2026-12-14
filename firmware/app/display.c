@@ -1,7 +1,7 @@
 #include "display.h"
 #include "app_board.h"
 #include "stopwatch.h"
-#include "font7seg.h"
+#include "seg7_font.h"
 #include <string.h>
 
 #define HT_INIT_BITS 30
@@ -45,8 +45,8 @@ static void ht_flush(uint8_t ch, const uint8_t buf[11]) {
 static uint8_t glyph_for(char ch) {
     uint8_t c = (uint8_t)ch;
     if (c >= 'a' && c <= 'z') c -= 0x20;
-    uint32_t idx = (uint32_t)(c - s_font7seg_first_char);
-    return (idx < sizeof(s_font7seg)) ? s_font7seg[idx] : 0;
+    uint32_t idx = (uint32_t)(c - s_seg7_first_char);
+    return (idx < sizeof(s_seg7_glyphs)) ? s_seg7_glyphs[idx] : 0;
 }
 
 static void apply_flags(uint8_t buf[11], uint16_t flags, bool show_units) {

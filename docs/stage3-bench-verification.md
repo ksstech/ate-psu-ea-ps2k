@@ -2,7 +2,7 @@
 
 **Target Unit:** EA Elektro-Automatik `PS 2342-06B` (Art. `39200120`, S/N `2818700657`, Dual `0–42 V / 6 A / 100 W`)  
 **Firmware Versions (`SYST:FW:VER?`):** `0.5.6,5.08,5.08,0.2.0` — Front `0.5.6` (`LPC1752`), CH1 & CH2 `OpenRiser v5.08` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.0` (`0xB000`, built from `98d1d69`)  
-**Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`), Rigol `MHO98` oscilloscope (`192.168.1.54:5555`, S/N `MHO9A27AM00026`), and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
+**Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`<dmm-ip>:5025`, S/N `MY64017316`), Rigol `MHO98` oscilloscope (`<scope-ip>:5555`, S/N `MHO9A27AM00026`), and Shelly PowerStrip 4 Gen4 (`<rpi-host>1`, `switch:3`, FW `2.2.0`)
 
 ---
 
@@ -197,8 +197,8 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
 ---
 
 ## 5. Direct Native SCPI Deployment (RPi5 Option B2: `ser2net` `:5025` + VirtualHere — Zero RPi5 Gateway)
-The EA-PS 2342-06B connects to the RPi5 (`vh-rp5` / `192.168.1.6`) USB port with the legacy Python `psu_ps2k_bridge.py` / `psu_ps2k_driver.py` gateway stack **retired**. RPi5 runs **Option B2** (dual one-at-a-time raw transport, synced in `eez-ea-ps2k/ser2net.yaml` and `99-ate-psu-ps2k.rules`):
-- **TCP (`192.168.1.6:5025`):** `ser2net` (`tcp(nodelay=true),5025` ↔ `/dev/ate-psu-ps2k`, `115200n81,local`, `max-connections: 1`, `kickolduser: false`, `timeout: 30`, zero protocol translation) serving `ate-pdu-ext6ch` (`0.1.0.6+`, live-verified `PSU:STAT? = UP`) and EEZ Studio TCP.
+The EA-PS 2342-06B connects to the RPi5 (`vh-rp5` / `<rpi-host>`) USB port with the legacy Python `psu_ps2k_bridge.py` / `psu_ps2k_driver.py` gateway stack **retired**. RPi5 runs **Option B2** (dual one-at-a-time raw transport, synced in `eez-ea-ps2k/ser2net.yaml` and `99-ate-psu-ps2k.rules`):
+- **TCP (`<rpi-host>:5025`):** `ser2net` (`tcp(nodelay=true),5025` ↔ `/dev/ate-psu-ps2k`, `115200n81,local`, `max-connections: 1`, `kickolduser: false`, `timeout: 30`, zero protocol translation) serving `ate-pdu-ext6ch` (`0.1.0.6+`, live-verified `PSU:STAT? = UP`) and EEZ Studio TCP.
 - **USB (VirtualHere `vh-rp5:7575`):** `232e/18` un-ignored for on-demand workstation COM access whenever `:5025` is idle (`PSU:LINK OFF`). `/dev/ate-psu-ps2k` is scoped to `ATTRS{serial}=="PS2342OPEN"` so `ser2net` never races with the `0xB000` updater (`Serial="UPDATER1"`).
 
 Full SCPI diff and client migration notes are in [scpi-middleware-vs-native-comparison.md](scpi-middleware-vs-native-comparison.md).

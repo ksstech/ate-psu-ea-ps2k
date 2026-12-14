@@ -1,0 +1,19 @@
+# ate-psu-ea-ps2k — ToDo & Launch Checklist
+
+## Public Release & Community Outreach (`P3.1`–`P3.3`)
+
+- [ ] **GitHub Public Launch:** Push `master`, set repository visibility to Public, set GitHub About description and 17 Topics from [docs/public-launch-kit.md](docs/public-launch-kit.md) §1.
+- [ ] **GitHub Release `v0.5.6`:** Tag `v0.5.6` and upload `ps2342_open.bin`, `riser_open_flash.bin`, `updater_installer.bin`, and `SHA256SUMS.txt`.
+- [ ] **EEVblog (`P3.2.1`):** Post showcase thread in *Test Equipment* (draft in [docs/public-launch-kit.md](docs/public-launch-kit.md) §2) with Rigol MHO98 scope figures; reply politely to relevant existing EA-PS 2000B threads.
+- [ ] **GitHub Cross-Links (`P3.2.2`):** Link prominently from `ksstech/eez-psu-ps2k` README; post helpful notes on active EA-PS 2000B driver repo issues/discussions asking about SCPI or 10-bit resolution.
+- [ ] **Additional Communities (`P3.3`):**
+  - [ ] **EEZ Studio / Envox Forum:** Showcase native SCPI-99 + EEZ Studio integration for EA-PS 2000B Triple.
+  - [ ] **Hackaday.io:** Create a concise project page with scope captures and link to GitHub (high search-engine authority).
+  - [ ] **Reddit (`r/AskElectronics`, `r/embedded`, `r/ElectricalEngineering`):** Technical show-and-tell post highlighting the LPC1752 + 2× LPC1315 reverse engineering, 13-bit PWM upgrade, and 4 mV DMM quadratic calibration.
+
+## Firmware & Verification Backlog (Non-Blocking)
+
+- [ ] **`N7` (Cold-soak NTC `[I] → [V]`):** Capture one `DIAG:RISER?` reading (`temp` / `os16`) after standing at `<= 5 °C` to promote the cold-ambient NTC divider margin from `[I]` to `[V]`.
+- [ ] **`NIT-1` (Discriminating `N16` `rstbusy >= 1` `[V]`):** Run immediate-close USB bus-reset test (`DIAG:RISER?;DIAG:RISER?`, no sleep before close) and record `rstbusy >= 1` from `DIAG:STATE?`.
+- [ ] **`G1` (Riser vector table padding, `v5.09`):** Pad `firmware/riser/startup_riser.c` from IRQ 24 through IRQ 31 if/when `OpenRiser v5.09` is built.
+- [ ] **`Updater 0.2.1` (only if/when rebuilt):** Bump version string to `"0.2.1"`, inherit `L3` (`sysinit.c` Flash wait-state order), add `L6` (`GPREG0` clear on entry), and verify size against the `320 B` free budget.

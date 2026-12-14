@@ -1,9 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(ps2342_riser C ASM)
 
-set(REF_DIR "${CMAKE_SOURCE_DIR}/../../reference/EA-PS2000B-open-firmware")
-set(LPC13_DIR "${REF_DIR}/lpc_chip_13xx")
-set(UE_RISER_DIR "${REF_DIR}/ps2k-riser/src")
+set(LPC13_DIR "${CMAKE_SOURCE_DIR}/../../third_party/lpcopen/lpc_chip_13xx")
 
 add_library(lpc13xx_hal STATIC
     "${LPC13_DIR}/src/adc_13xx.c"
@@ -37,7 +35,6 @@ add_executable(riser_open_flash.elf
     main.c
 )
 target_compile_definitions(riser_open_flash.elf PRIVATE RISER_FLASH_BUILD)
-target_include_directories(riser_open_flash.elf PRIVATE "${UE_RISER_DIR}")
 target_link_libraries(riser_open_flash.elf PRIVATE lpc13xx_hal)
 target_link_options(riser_open_flash.elf PRIVATE
     -mcpu=cortex-m3

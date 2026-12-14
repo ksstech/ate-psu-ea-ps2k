@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Increment 3 oscilloscope verification on Rigol MHO98 (192.168.1.54:5555) + PSU OUT1.
+"""Increment 3 oscilloscope verification on Rigol MHO98 (<scope-ip>:5555) + PSU OUT1.
 
 Captures live OUT1 waveforms for:
   - H2: PWM resolution switch while OFF (13 -> 12 bit) followed by clean OUTP ON @ 5.0 V
@@ -7,6 +7,7 @@ Captures live OUT1 waveforms for:
         and full 2.0 s ramp check
   - M6: Fast 80 ms setpoint dip captured by pre-median 180 Hz V_min latch
 """
+import os
 import argparse
 import socket
 import sys
@@ -18,7 +19,7 @@ import hil_test
 
 
 class RigolScope:
-    def __init__(self, ip="192.168.1.54", port=5555, timeout=4.0):
+    def __init__(self, ip=os.environ.get("BENCH_SCOPE_IP", "192.0.2.54"), port=5555, timeout=4.0):
         self.ip = ip
         self.port = port
         self.s = socket.create_connection((ip, port), timeout=timeout)
@@ -86,7 +87,7 @@ class RigolScope:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--scope-ip", default="192.168.1.54")
+    ap.add_argument("--scope-ip", default=os.environ.get("BENCH_SCOPE_IP", "192.0.2.54"))
     args = ap.parse_args()
 
     scope = RigolScope(args.scope_ip)

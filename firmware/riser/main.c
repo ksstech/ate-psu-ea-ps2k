@@ -1,5 +1,5 @@
 #include "chip.h"
-#include "ee.h"
+#include "riser_ee.h"
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -40,11 +40,11 @@ const uint32_t ExtRateIn = 0;
 #define COMM_TIMEOUT_MS      1500U
 #define FAULT_INJ_TIMEOUT_MS 10000U  // Auto-expire guarded fault injection after 10 s
 
-static ee_id       s_id;
-static ee_cal      s_cal;
-static ee_cal      s_cal_work;    // Main-loop atomic snapshot of s_cal
-static ee_cal      s_factory_cal;
-static ee_setpoint s_sp;
+static riser_ee_id_t  s_id;
+static riser_ee_cal_t s_cal;
+static riser_ee_cal_t s_cal_work;    // Main-loop atomic snapshot of s_cal
+static riser_ee_cal_t s_factory_cal;
+static riser_ee_sp_t  s_sp;
 static volatile int16_t s_k2_vset = 0; // Symmetric quadratic mid-scale bow trim [-500..+500]
 static volatile int16_t s_k2_vact = 0;
 static int16_t          s_k2_vset_w = 0;
@@ -164,7 +164,7 @@ static int32_t quad_bow(uint32_t x, int16_t k2) {
 }
 
 // Native 14-bit PWM calibration (matches stock V4.06 0x13A4) + optional quadratic VSET trim
-static uint32_t cal_pwm14(cal_t id, uint32_t setpt) {
+static uint32_t cal_pwm14(riser_cal_id_t id, uint32_t setpt) {
     if (setpt == 0) return 0;
     uint32_t scaled = (uint32_t)(((uint64_t)setpt * (uint64_t)s_cal_work.cal[id].gain + 0x8000ULL) >> 16);
     int32_t res = (int32_t)scaled + s_cal_work.cal[id].offset;
@@ -175,7 +175,7 @@ static uint32_t cal_pwm14(cal_t id, uint32_t setpt) {
 }
 
 // Calibrated ADC conversion from 16-bit oversampled reading + optional quadratic VACT trim
-static int32_t cal_adc_signed(cal_t id, uint16_t os16) {
+static int32_t cal_adc_signed(riser_cal_id_t id, uint16_t os16) {
     uint32_t scaled = (uint32_t)(((uint64_t)os16 * (uint64_t)s_cal_work.cal[id].gain + 0x10000ULL) >> 17);
     int32_t res = (int32_t)scaled + s_cal_work.cal[id].offset;
     if (id == CAL_VOLT_READ && s_k2_vact_w != 0 && res > 0) res += quad_bow((uint32_t)res, s_k2_vact_w);
@@ -195,7 +195,7 @@ static void pwm_write_channel(LPC_TIMER_T *tmr, uint8_t mat, uint32_t duty14) {
 static void pwm_update_all(uint16_t v_set, uint16_t i_set, uint16_t therm_pwm) {
     pwm_write_channel(LPC_TIMER32_1, 1, cal_pwm14(CAL_VOLT_SET, v_set));
     pwm_write_channel(LPC_TIMER16_1, 0, cal_pwm14(CAL_CURR_SET, i_set));
-    pwm_write_channel(LPC_TIMER32_1, 0, cal_pwm14(CAL_UNK1_SET, therm_pwm));
+    pwm_write_channel(LPC_TIMER32_1, 0, cal_pwm14(CAL_AUX1_SET, therm_pwm));
 }
 
 static void pwm_configure_timers(uint8_t bits, uint16_t v_init, uint16_t i_init, uint16_t therm_init) {
@@ -217,7 +217,7 @@ static void pwm_configure_timers(uint8_t bits, uint16_t v_init, uint16_t i_init,
         tmrs[i]->PWMC = (1U << 0) | (1U << 1);
     }
     // Preload calibrated MRs before enabling timers (eliminates H2 wrong-duty/dropout window)
-    pwm_write_channel(LPC_TIMER16_0, 0, cal_pwm14(CAL_UNK2_SET, 25600U));
+    pwm_write_channel(LPC_TIMER16_0, 0, cal_pwm14(CAL_AUX2_SET, 25600U));
     pwm_update_all(v_init, i_init, therm_init);
     for (int i = 0; i < 3; i++) {
         Chip_TIMER_Enable(tmrs[i]);
@@ -337,8 +337,8 @@ static void handle_frame(void) {
                 resp[rlen++] = (uint8_t)(RISER_OPEN_FW_VER & 0xFF);
                 break;
             case 0x02:
-                resp[rlen++] = (uint8_t)(s_id.revision_maybe >> 8);
-                resp[rlen++] = (uint8_t)(s_id.revision_maybe & 0xFF);
+                resp[rlen++] = (uint8_t)(s_id.hw_rev >> 8);
+                resp[rlen++] = (uint8_t)(s_id.hw_rev & 0xFF);
                 break;
             case 0x03:
                 resp[rlen++] = (uint8_t)(s_ovp >> 8);

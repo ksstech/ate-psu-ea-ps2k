@@ -25,7 +25,7 @@
 | Active IRQs (`0x3C..0xC0`) | `0x3C..0xC0` | `SysTick` (`0x2909`), `TIMER0` (`0x2A61`), `TIMER1` (`0x2A71`), `UART0` (`0x2A85`), `UART1` (`0x2BF5`), `EINT3` (`0x2681`), `USB` (`0x3091`) | Exact 33-IRQ `LPC175x` vector table (`IRQ0..32`, code starts at `0xC4`) |
 | Used Flash / Tail | `0x0000..0x8FFF` | `34,304` bytes used (`0x0000..0x85FF`), `2,560` bytes `0xFF` tail | Plaintext unencrypted ARM Thumb-2 image (`6.389 bits/byte` entropy); `V3.02 05.12`, `PS2300`, `3920012` strings at `0xA3C7..0xA3F6` |
 
-> **Hard Flash Constraint Observed:** On this Dec 2012 unit (`REV_1.02` bootloader), `PS2000T` exposes a **`36 KB` (`0x9000`)** application window (`0x00002000..0x0000AFFF`), which is **12 KB smaller** than the `48 KB` (`0xC000`) `MFlash64` size configured in `UnifiedEngineering/EA-PS2000B-open-firmware` (captured on a late-2018 `V3.06` unit). Any custom firmware flashed via `PS2000T` on this unit must stay within **`<= 36,864` bytes** (and Phase 1 must verify the exact `FLASH_CAL` address in `V3.02`).
+> **Hard Flash Constraint Observed:** On this Dec 2012 unit (`REV_1.02` bootloader), `PS2000T` exposes a **`36 KB` (`0x9000`)** application window (`0x00002000..0x0000AFFF`), which is **12 KB smaller** than the `48 KB` (`0xC000`) `MFlash64` size configured in `prior community notes` (captured on a late-2018 `V3.06` unit). Any custom firmware flashed via `PS2000T` on this unit must stay within **`<= 36,864` bytes** (and Phase 1 must verify the exact `FLASH_CAL` address in `V3.02`).
 
 ---
 
@@ -44,9 +44,9 @@ Measured with the PSU powered OFF and mains unplugged, between **`EA USB shell/G
 
 ---
 
-## 3. Reference Submodule Audit (`UnifiedEngineering/EA-PS2000B-open-firmware`)
+## 3. Reference Submodule Audit (`prior community notes`)
 
-Cloned as git submodule at `reference/EA-PS2000B-open-firmware` (HEAD `4b29e41`, 17 commits, GPLv3).
+Cloned as git submodule at `third_party/lpcopen` (HEAD `4b29e41`, 17 commits, GPLv3).
 
 ### Architecture & Targets
 - **`ps2k-front` (NXP `LPC1752`, ARM Cortex-M3):**
@@ -65,4 +65,4 @@ Cloned as git submodule at `reference/EA-PS2000B-open-firmware` (HEAD `4b29e41`,
 ### Compatibility Summary for Gate 0
 - **Front-panel MCU & bootloader:** Verified compatible (`LPC1752`, `PS2000T`, `0x2000` app origin, `UART0`/`UART1`/`EINT3`/`USB` active IRQs).
 - **Riser MCU (`LPC1315`) & UART protocol:** Highly likely compatible, **unverified on our Dec 2012 unit until Phase 1** confirms the `UART0`/`UART1` baud rate (`500 kbps`), packet framing (`0x16`/`0x17`/`0x82`), and ISP/reset GPIO pins in our backed-up `V3.02` binary.
-- **Flash budget difference:** **Verified `36 KB` (`0x9000`)** on our `REV_1.02` bootloader vs `48 KB` (`0xC000`) in upstream `UnifiedEngineering`.
+- **Flash budget difference:** **Verified `36 KB` (`0x9000`)** on our `REV_1.02` bootloader vs `48 KB` (`0xC000`) in upstream `prior community notes`.

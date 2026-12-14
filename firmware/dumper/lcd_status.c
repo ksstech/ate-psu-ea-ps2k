@@ -1,7 +1,7 @@
 #include "lcd_status.h"
 #include "board_pins.h"
 #include "stopwatch.h"
-#include "font7seg.h"
+#include "seg7_font.h"
 #include <string.h>
 
 // HT1621 3-bit command IDs and 9-bit init commands
@@ -40,8 +40,8 @@ static void lcd_encode_str(uint8_t buf[11], const char *s) {
     for (int i = 0; i < 8 && s[i]; i++) {
         uint8_t c = (uint8_t)s[i];
         if (c >= 'a' && c <= 'z') c -= 0x20;
-        uint32_t idx = (uint32_t)(c - s_font7seg_first_char);
-        if (idx < sizeof(s_font7seg)) buf[10 - i] = s_font7seg[idx];
+        uint32_t idx = (uint32_t)(c - s_seg7_first_char);
+        if (idx < sizeof(s_seg7_glyphs)) buf[10 - i] = s_seg7_glyphs[idx];
     }
 }
 

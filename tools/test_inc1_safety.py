@@ -5,7 +5,7 @@ Verifies H1 (forced WWDT reset while ON), H2/R4 (guarded PWM reconfig),
 M1/R2 (2 s UART silence latch & cold-boot clean start), M2 (cold OTP reject,
 max fan, LCD indicator, 10 s auto-expiry), and M11/L1/L12/L14/A5 sanity.
 
-Wiring expected: PSU OUT1 connected to Keysight 34465A DCV (192.168.1.51:5025).
+Wiring expected: PSU OUT1 connected to Keysight 34465A DCV (<dmm-ip>:5025).
 """
 import argparse
 import re

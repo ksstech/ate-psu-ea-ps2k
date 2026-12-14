@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bench automation helpers for Shelly PowerStrip 4, Keysight 34465A DMM, and EA USB ports."""
 
+import os
 import argparse
 import json
 import re
@@ -10,9 +11,9 @@ import sys
 import time
 import urllib.request
 
-DEFAULT_SHELLY_IP = "192.168.1.61"
+DEFAULT_SHELLY_IP = os.environ.get("BENCH_SHELLY_IP", "192.0.2.61")
 DEFAULT_SHELLY_ID = 3
-DEFAULT_DMM_IP    = "192.168.1.51"
+DEFAULT_DMM_IP    = os.environ.get("BENCH_DMM_IP", "192.0.2.51")
 DEFAULT_DMM_PORT  = 5025
 
 

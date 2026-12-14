@@ -10,11 +10,11 @@
 
 ## 1. Motivation & Verified Bench Baseline
 
-This repository was created after diagnosing a live current and voltage readback discrepancy between the bench **EA-PS 2342-06B** and the **ATE PDU** (`192.168.1.59`, firmware `0.1.0.1`, common-ground reference design C-1 R4).
+This repository was created after diagnosing a live current and voltage readback discrepancy between the bench **EA-PS 2342-06B** and the **ATE PDU** (`<pdu-ip>`, firmware `0.1.0.1`, common-ground reference design C-1 R4).
 
 ### 1.1 Verified Live Telemetry (2026-12-12)
 
-Queried from `192.168.1.59:5025` (`DIAG:STAT?`, `DIAG:REP? ina`) and the EA TCP bridge at `192.168.1.6:5025` (`INFO?`, `LOCK?`, `BRIDGE:VERS?`):
+Queried from `<pdu-ip>:5025` (`DIAG:STAT?`, `DIAG:REP? ina`) and the EA TCP bridge at `<rpi-host>:5025` (`INFO?`, `LOCK?`, `BRIDGE:VERS?`):
 
 - **EA Identity (`INFO?`):** `manufacturer = EA`, `type = PS 2342-06B`, `serial = 2818700657`, `article = 39200120`, `version = V3.02 05.12.12`, `nom_voltage = 42.0`, `nom_current = 6.0`.
 - **Software & Protocol Chain Audited Clean:**
@@ -50,7 +50,7 @@ Queried from `192.168.1.59:5025` (`DIAG:STAT?`, `DIAG:REP? ina`) and the EA TCP 
 | **Gen 1 — PS 2000 B (Blue Segment LCD)** | ~2006–2019 | Blue/white 7-segment LCD (`HT1621`-class SPI controller) | **Proprietary EA binary only** (`115200 8-O-1`, 50 ms min gap) | `V2.xx` (early, e.g. `V2.01 09.08.06`) → `V3.02 05.12.12` (this unit) → `V3.06` (late 2018); internal riser FW e.g. `V4.06` (2014) | **Legacy blue-LCD platform.** Confirmed EOL by EA; no further official updates. |
 | **Gen 2 — PS 2000 B TFT (Facelift)** | 2020+ | Colour TFT screen | Binary + **native SCPI** (introduced with `>= V3.06` and build year `>= 2020`, per `eez-ea-ps2k` driver notes) | TFT firmware line (managed via *EA Power Control*) | **Incompatible hardware.** Never flash TFT firmware onto a Gen 1 blue-LCD unit. |
 
-> **Important note on version numbering:** Both late Gen 1 blue-LCD units (~Dec 2018, documented by `UnifiedEngineering`) and early Gen 2 TFT units (2020+) used version strings around `V3.06`. Build date (`dd.mm.yy`) and display hardware distinguish the two platforms.
+> **Important note on version numbering:** Both late Gen 1 blue-LCD units (~Dec 2018, documented by `prior community notes`) and early Gen 2 TFT units (2020+) used version strings around `V3.06`. Build date (`dd.mm.yy`) and display hardware distinguish the two platforms.
 
 ### 2.2 Official Specification Evolution (`PS 2342-06B`, Art. `39200120`)
 
@@ -83,7 +83,7 @@ Verified directly from the three local official EA manuals:
 
 ## 3. Hardware Architecture (Gen 1 Blue-LCD Triple)
 
-Documented primarily through the open-source `UnifiedEngineering/EA-PS2000B-open-firmware` hardware reverse-engineering effort (verified on late-2018 blue-LCD Triple units; **exact match on the Dec 2012 `V3.02` PCB must be verified in Phase 0 before flashing**):
+Documented primarily through the open-source `prior community notes` hardware reverse-engineering effort (verified on late-2018 blue-LCD Triple units; **exact match on the Dec 2012 `V3.02` PCB must be verified in Phase 0 before flashing**):
 
 ```text
                        ┌─────────────────────────────────────────────┐
@@ -120,9 +120,9 @@ Documented primarily through the open-source `UnifiedEngineering/EA-PS2000B-open
 
 ### 4.1 Alternative Firmware (On-Device)
 
-#### `UnifiedEngineering/EA-PS2000B-open-firmware` (GitHub)
+#### `prior community notes` (GitHub)
 The **only** public open-source firmware replacement for the EA-PS 2000 B series:
-- **URL:** https://github.com/UnifiedEngineering/EA-PS2000B-open-firmware
+- **URL:** (prior community notes)
 - **Toolchain:** NXP MCUXpresso IDE / ARM GCC (`arm-none-eabi-gcc`), targeting `ps2k-front` (`LPC1752`, FreeRTOS) and `ps2k-riser` (`LPC1315`).
 - **USB Bootloader Mechanism (`PS2000T`):**
   1. Power PSU OFF, connect USB to PC.
@@ -130,7 +130,7 @@ The **only** public open-source firmware replacement for the EA-PS 2000 B series
   3. The front-panel bootloader mounts as a USB mass-storage volume **`PS2000T`** containing **`firmware.bin`**.
   4. Back up the stock `firmware.bin` before making any change. Deleting and copying a new `firmware.bin` flashes the front-panel MCU.
 - **Riser Firmware Architecture (Historical `UE` Note):**
-  - Upstream `UnifiedEngineering` RAM-boots `ps2k-riser` into SRAM via UART ISP. In **this project (`>= 0.5.0`)**, `OpenRiser` is flashed permanently into `LPC1315` internal Flash (`NO CRP` enforced) via the `0xB000` updater; reverting to 100% factory firmware uses `tools/flash_riser.py` (`backups/riser_ch{1,2}_flash_32k.bin`) plus `tools/flash_front.py` (`backups/ps2342-06b_v3.02_stock.bin`), as `PS2000T` alone reverts only the front MCU.
+  - Upstream `prior community notes` RAM-boots `ps2k-riser` into SRAM via UART ISP. In **this project (`>= 0.5.0`)**, `OpenRiser` is flashed permanently into `LPC1315` internal Flash (`NO CRP` enforced) via the `0xB000` updater; reverting to 100% factory firmware uses `tools/flash_riser.py` (`backups/riser_ch{1,2}_flash_32k.bin`) plus `tools/flash_front.py` (`backups/ps2342-06b_v3.02_stock.bin`), as `PS2000T` alone reverts only the front MCU.
 - **Implemented Features:**
   - FreeRTOS front-panel architecture, SPI HT1621 LCD glyph/7-segment rendering, key matrix + rotary encoder handling with acceleration, tracking mode, preset display, dynamic setpoint display while turning knobs.
   - Front↔riser UART communication (setpoints, queries, readbacks).
@@ -146,7 +146,7 @@ The **only** public open-source firmware replacement for the EA-PS 2000 B series
 ### 4.2 Open-Source Host Tools & Drivers (Reference Only)
 
 Useful as protocol references and automated verification harnesses:
-- **Local `eez-ea-ps2k`** (`C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k`, GitHub `ksstech/eez-psu-ps2k`): Production Python binary driver (`psu_ps2k_driver.py`), TCP/SCPI-like bridge (`psu_ps2k_bridge.py` v1.1.0 with exclusive `LOCK`), health monitor, and EEZ Studio extension.
+- **Local `eez-ea-ps2k`** (`<home>/DevSpace\z-repo\eez\eez-ea-ps2k`, GitHub `ksstech/eez-psu-ps2k`): Production Python binary driver (`psu_ps2k_driver.py`), TCP/SCPI-like bridge (`psu_ps2k_bridge.py` v1.1.0 with exclusive `LOCK`), health monitor, and EEZ Studio extension.
 - **`KozhinovAlexander/eaps2000`** (GitHub / PyPI): Python library & CLI for EA-PS 2000 B binary protocol.
 - **`wittrup/EA-PS2000B`** (GitHub): Windows control GUI with web dashboard, live charts, and CSV logger.
 - **`th0mas-tt/EA_PS2342_10B_PowerSupplyControl`** (GitHub): Control scripts for Triple PS 2342-10B.
@@ -157,7 +157,7 @@ Useful as protocol references and automated verification harnesses:
 
 ### 5.1 Legal & Safety Boundaries
 - Only inspect binaries legitimately backed up from your own hardware via documented/sanctioned interfaces (`PS2000T` USB MSC backup or unprotected NXP ISP/SWD).
-- **Do not attempt to defeat or bypass NXP Code Read Protection (CRP)** if CRP is enabled on either MCU. If stock flash is protected, proceed cleanly using `UnifiedEngineering/EA-PS2000B-open-firmware` as a clean-room starting point and probe only external/documented interfaces.
+- **Do not attempt to defeat or bypass NXP Code Read Protection (CRP)** if CRP is enabled on either MCU. If stock flash is protected, proceed cleanly using `prior community notes` as a clean-room starting point and probe only external/documented interfaces.
 - Always disconnect mains and wait for bulk capacitor discharge before opening the chassis. Never connect an earth-grounded SWD probe or oscilloscope ground lead to a powered floating riser board.
 
 ### 5.2 NXP LPC1752 / LPC1315 Binary Analysis Markers
@@ -178,7 +178,7 @@ When analyzing a backed-up `firmware.bin` (expected plain ARM Cortex-M3 / Thumb-
    - Import NXP `LPC175x.svd` (or `LPC176x5x.svd`) via `SVD-Loader` so peripheral registers (`UART0/1/2`, `SSP0/1`, `USB`, `GPIO`, `TIM0..3`) resolve symbolically.
 4. **Key Functions to Locate:**
    - USB CDC RX/TX dispatch → binary object handler switch (`0x00..0x48`) — check whether any **undocumented object IDs** exist in the switch table!
-   - Front↔riser UART packet parser & serializer — compare framing with `UnifiedEngineering/EA-PS2000B-open-firmware`.
+   - Front↔riser UART packet parser & serializer — compare framing with `prior community notes`.
    - Current & voltage display/telemetry pipeline — determine whether the `−16` to `−22 mA` CH2 shortfall and `0.0000 A` floor originate in the front-panel firmware (truncation/deadband) or on the `LPC1315` riser board (ADC offset/clamping/hardware shunt amp).
 
 ---
@@ -189,23 +189,23 @@ When analyzing a backed-up `firmware.bin` (expected plain ARM Cortex-M3 / Thumb-
 
 | Resource | Path | Notes |
 |---|---|---|
-| 2012 Triple Manual (exact match for `V3.02` era) | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\docs\20120522 PS2000 Manual.pdf` | §3 specs (`≤ 0.2%` V/I), §6 isolation/series, §7.1 firmware update |
-| 2018 Triple Manual | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\docs\20180207 EA-PS_2000_B_Triple_Manual.pdf` | Adds 10 s EEPROM setpoint save; `≤ 0.2%` V/I |
-| 2019 Triple Manual | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\docs\20191113 PS2000 Manual.pdf` | Widens current accuracy spec to **`≤ 0.3%` (`±18 mA`)** |
-| 2014 Binary Programming Guide | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\docs\20140528_ps2000b_programming.pdf` | Binary telegrams, 25600 scaling, error codes |
-| 2016 Binary Programming Guide | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\docs\20160606 ps2000b_programming.pdf` | Bilingual DE/EN protocol spec + embedded object list |
-| Official Object List (DE/EN) | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\docs\object_list_ps2000b_de_en.pdf` | All 16 published objects (`0..72`) |
-| Python Binary Driver | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\psu_ps2k_driver.py` | Complete working binary protocol implementation |
-| TCP/SCPI-style Bridge | `C:\Users\andre\DevSpace\z-repo\eez\eez-ea-ps2k\psu_ps2k_bridge.py` | v1.1.0 command set expected by `ate-pdu-ext6ch` & EEZ Studio |
-| ATE PDU EA Client | `C:\Users\andre\DevSpace\z-projects\ate-pdu-ext6ch\firmware\components\psu_ea\psu_ea.c` | Live consumer of `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?` |
-| ATE PDU Common Ground Design | `C:\Users\andre\DevSpace\z-projects\ate-pdu-ext6ch\docs\common-ground-reference-design.md` | C-1 R4 star-bar wiring to EA Out1/Out2/Out3 |
-| ATE PDU Ground Domain Review | `C:\Users\andre\DevSpace\z-projects\ate-pdu-ext6ch\docs\review\ina3221-ground-domains-review.html` | §7.2 PSU grounding, §10 open check #2 (EA USB GND vs Out−) |
+| 2012 Triple Manual (exact match for `V3.02` era) | `<home>/DevSpace\z-repo\eez\eez-ea-ps2k\docs\20120522 PS2000 Manual.pdf` | §3 specs (`≤ 0.2%` V/I), §6 isolation/series, §7.1 firmware update |
+| 2018 Triple Manual | `<home>/DevSpace\z-repo\eez\eez-ea-ps2k\docs\20180207 EA-PS_2000_B_Triple_Manual.pdf` | Adds 10 s EEPROM setpoint save; `≤ 0.2%` V/I |
+| 2019 Triple Manual | `<home>/DevSpace\z-repo\eez\eez-ea-ps2k\docs\20191113 PS2000 Manual.pdf` | Widens current accuracy spec to **`≤ 0.3%` (`±18 mA`)** |
+| 2014 Binary Programming Guide | `<home>/DevSpace\z-repo\eez\eez-ea-ps2k\docs\20140528_ps2000b_programming.pdf` | Binary telegrams, 25600 scaling, error codes |
+| 2016 Binary Programming Guide | `<home>/DevSpace\z-repo\eez\eez-ea-ps2k\docs\20160606 ps2000b_programming.pdf` | Bilingual DE/EN protocol spec + embedded object list |
+| Official Object List (DE/EN) | `<home>/DevSpace\z-repo\eez\eez-ea-ps2k\docs\object_list_ps2000b_de_en.pdf` | All 16 published objects (`0..72`) |
+| Python Binary Driver | `<home>/DevSpace\z-repo\eez\eez-ea-ps2k\psu_ps2k_driver.py` | Complete working binary protocol implementation |
+| TCP/SCPI-style Bridge | `<home>/DevSpace\z-repo\eez\eez-ea-ps2k\psu_ps2k_bridge.py` | v1.1.0 command set expected by `ate-pdu-ext6ch` & EEZ Studio |
+| ATE PDU EA Client | `../ate-pdu-ext6ch\firmware\components\psu_ea\psu_ea.c` | Live consumer of `MEAS:STAT:BOTH?`, `SETP:BOTH?`, `PROT:BOTH?` |
+| ATE PDU Common Ground Design | `../ate-pdu-ext6ch\docs\common-ground-reference-design.md` | C-1 R4 star-bar wiring to EA Out1/Out2/Out3 |
+| ATE PDU Ground Domain Review | `../ate-pdu-ext6ch\docs\review\ina3221-ground-domains-review.html` | §7.2 PSU grounding, §10 open check #2 (EA USB GND vs Out−) |
 
 ### 6.2 Public / External Resources
 
 | Resource | URL / Identifier | Relevance |
 |---|---|---|
-| UnifiedEngineering Open Firmware | https://github.com/UnifiedEngineering/EA-PS2000B-open-firmware | Primary open-source firmware (`ps2k-front` LPC1752 + `ps2k-riser` LPC1315), HT1621 LCD, `PS2000T` bootloader, UART ISP RAM-boot |
+| prior community notes Open Firmware | (prior community notes) | Primary open-source firmware (`ps2k-front` LPC1752 + `ps2k-riser` LPC1315), HT1621 LCD, `PS2000T` bootloader, UART ISP RAM-boot |
 | KozhinovAlexander `eaps2000` | https://github.com/KozhinovAlexander/eaps2000 | Python binary protocol reference & CLI |
 | Wittrup `EA-PS2000B` | https://github.com/wittrup/EA-PS2000B | Windows GUI, web dashboard, CSV logger |
 | `th0mas-tt/EA_PS2342_10B_PowerSupplyControl` | GitHub (`th0mas-tt/EA_PS2342_10B_PowerSupplyControl`) | Triple-model control reference |

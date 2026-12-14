@@ -3,6 +3,20 @@
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.  
 **Version schemes (`G3`):** Entries in this file use repository milestone numbers (`0.0.x`), while on-device firmware versions (`SYST:FW:VER?`) follow independent component versions: Front `LPC1752` (`0.5.x`), Riser `LPC1315` (`v5.0x`), and Resident Updater (`0.2.x`).
 
+## 0.0.28 - 2026-12-14 (Public Release Preparation: Clean-Room Headers, LPCOpen Vendoring, AGPLv3 Dual License, Privacy Scrub & Launch Kit)
+
+- **Clean-Room Decoupling & NXP LPCOpen Vendoring (`P2.2`, `P2.4.1`):**
+  - Vendored NXP Semiconductors LPCOpen HAL (`lpc_chip_175x_6x`, `lpc_chip_13xx`) into `third_party/lpcopen/` with verbatim NXP license preserved in `THIRD_PARTY_LICENSES.md`.
+  - Replaced `app_usbd_cfg.h`, `font7seg.h` → `seg7_font.h`, and `ee.h` → `riser_ee.h` with clean-room headers (`firmware/dumper/app_usbd_cfg.h`, `firmware/dumper/seg7_font.h`, `firmware/riser/riser_ee.h`).
+  - Rebuilt all 5 targets (`ps2342_open.elf`, `dumper.elf`, `updater.elf`, `updater_installer.elf`, `riser_open_flash.elf`) cleanly (`ps2342_open.bin = 32,900 B`, `riser_open_flash.bin = 6,656 B`, bit-identical `CRC32=0x3AD7CD6A`).
+  - Removed `reference/EA-PS2000B-open-firmware` git submodule and `.gitmodules`, keeping a single acknowledgement credit in `README.md`.
+- **Dual Licensing & Copyright (`P2.1`, `P2.3`):**
+  - Added GNU AGPLv3 (`LICENSE`), `COMMERCIAL_LICENSE.md`, and `THIRD_PARTY_LICENSES.md` (`Copyright 2026 Andre M. Maree / KSS Technologies (Pty) Ltd.`).
+- **Privacy Scrub & Public Launch Kit (`P2.4.2`, `P2.4.3`, `P3.1`–`P3.3`):**
+  - Removed temporary peer-review files (`to-antigravity.md`, `from-antigravity.md`); verified zero tracked files in `backups/`.
+  - Replaced local LAN IPs (`192.168.1.x`), hostnames (`vh-rp5.maree.us`), and personal Windows paths with environment variables (`BENCH_SHELLY_IP`, `BENCH_DMM_IP`, `BENCH_SCOPE_IP`) and placeholders across `tools/` and `docs/`.
+  - Rewrote `README.md` for public discoverability (before/after table, embedded Rigol MHO98 scope figures, quick-start build/flash/rollback), added `docs/public-launch-kit.md` (GitHub SEO metadata + EEVblog & GitHub outreach drafts) and `TODO.md`.
+
 ## 0.0.27 - 2026-12-14 (Front 0.5.6: R7(a) 13-Field MEAS:STAT:BOTH?, NIT-1..NIT-3/NIT-5, Cross-Platform Linux Flasher & D16/D17 Docs)
 
 - **`Front 0.5.6` (`32,900 / 36,864` B Flash, `3,964` B free; RAM `.data=92 B`, `.bss=2,836 B`, `2,928 B` total, `9,360 B` stack headroom below `MSP=0x10003000`; `CRC32=0x239B52B7`, zero warnings; `SYST:FW:VER? -> 0.5.6,5.08,5.08,0.2.0`):**

@@ -1,9 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 project(ate_psu_ea_ps2k C ASM)
 
-set(REF_DIR "${CMAKE_SOURCE_DIR}/../reference/EA-PS2000B-open-firmware")
-set(LPC17_DIR "${REF_DIR}/lpc_chip_175x_6x")
-set(UE_FRONT_DIR "${REF_DIR}/ps2k-front/src")
+set(LPC17_DIR "${CMAKE_SOURCE_DIR}/../third_party/lpcopen/lpc_chip_175x_6x")
 
 # Minimal LPCOpen 2.10 driver subset for LPC1752
 add_library(lpc175x_hal STATIC
@@ -48,7 +46,6 @@ add_executable(dumper.elf
 )
 target_include_directories(dumper.elf PRIVATE
     dumper
-    "${UE_FRONT_DIR}"
 )
 target_link_libraries(dumper.elf PRIVATE
     lpc175x_hal
@@ -84,7 +81,6 @@ target_include_directories(updater.elf PRIVATE
     common
     dumper
     updater
-    "${UE_FRONT_DIR}"
 )
 target_link_libraries(updater.elf PRIVATE
     lpc175x_hal
@@ -128,7 +124,6 @@ set_source_files_properties(updater_installer/updater_blob.S PROPERTIES
 target_include_directories(updater_installer.elf PRIVATE
     common
     dumper
-    "${UE_FRONT_DIR}"
 )
 target_link_libraries(updater_installer.elf PRIVATE lpc175x_hal)
 target_link_options(updater_installer.elf PRIVATE
@@ -166,7 +161,6 @@ target_include_directories(ps2342_open.elf PRIVATE
     common
     app
     dumper
-    "${UE_FRONT_DIR}"
 )
 target_link_libraries(ps2342_open.elf PRIVATE
     lpc175x_hal
