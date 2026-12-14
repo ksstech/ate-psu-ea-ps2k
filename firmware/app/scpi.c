@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR     "0.5.5"
+#define FW_VERSION_STR     "0.5.6"
 #define FWUP_TOKEN         "A55A1234"
 #define CAL_SEC_PIN        "2342"
 #define CAL_SEC_TIMEOUT_MS 300000U // Auto-relock CAL:SEC after 5 minutes of inactivity
@@ -253,11 +253,16 @@ static void emit_meas_stat_ch(uint8_t ch, bool full_stat) {
     usb_cdc_puts((st & RSTAT_CC) ? "CC," : "CV,");
     usb_cdc_puts(g_tracking ? "1" : "0");
     if (full_stat) {
+        bool rf = c->reset_fault || ((c->extra & REXTRA_SYNC_REQ)  != 0U);
+        bool cf = c->comm_fault  || ((c->extra & REXTRA_COMM_LOST) != 0U);
         usb_cdc_puts((st & RSTAT_OVP) ? ",1" : ",0");
         usb_cdc_puts((st & RSTAT_OCP) ? ",1" : ",0");
         usb_cdc_puts((st & RSTAT_OPP) ? ",1" : ",0");
         usb_cdc_puts((st & RSTAT_OT)  ? ",1" : ",0");
-        usb_cdc_puts(g_remote ? ",1" : ",0");
+        usb_cdc_puts(g_remote   ? ",1" : ",0");
+        usb_cdc_puts(c->comm_ok ? ",1" : ",0"); // R7(a): fields 11-13
+        usb_cdc_puts(rf         ? ",1" : ",0");
+        usb_cdc_puts(cf         ? ",1" : ",0");
     }
 }
 
@@ -855,6 +860,8 @@ static void exec_one(char *cmd) {
         usb_cdc_puts(" rem=");       usb_cdc_put_u32(g_remote ? 1 : 0);
         usb_cdc_puts(" upd=");       usb_cdc_put_u32(updater_is_present() ? 1 : 0);
         usb_cdc_puts(" txdrop=");    usb_cdc_put_u32(usb_cdc_tx_drops());
+        usb_cdc_puts(" usbrst=");    usb_cdc_put_u32(usb_cdc_reset_cnt());
+        usb_cdc_puts(" rstbusy=");   usb_cdc_put_u32(usb_cdc_reset_busy_cnt());
         usb_cdc_puts("\r\nOK\r\n");
         return;
     }
@@ -1001,4 +1008,5 @@ void scpi_process_line(char *line) {
         exec_one(p);
         p = semi ? (semi + 1) : NULL;
     }
+    usb_cdc_discard_partial(); // NIT-3: discard any staged bytes lacking '\n'
 }

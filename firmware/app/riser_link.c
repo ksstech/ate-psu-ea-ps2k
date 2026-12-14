@@ -383,6 +383,7 @@ static void poll_one_channel(uint8_t ch) {
         if ((int32_t)(millis() - c->drop_until_ms) < 0) {
             if ((uint32_t)(millis() - c->last_rx_ms) > 500U && c->comm_ok) {
                 c->comm_ok = false;
+            c->status &= (uint8_t)~RSTAT_OUT_ON; // R7(a): never report stale ON for an offline riser
                 if (c->out_req) {
                     c->out_req    = false;
                     c->comm_fault = true;
@@ -487,6 +488,7 @@ static void poll_one_channel(uint8_t ch) {
                 c->comm_fault = true;
             }
             c->comm_ok = false;
+            c->status &= (uint8_t)~RSTAT_OUT_ON; // R7(a): never report stale ON for an offline riser
         }
     }
 }

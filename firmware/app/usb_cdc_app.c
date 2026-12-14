@@ -34,13 +34,16 @@ static uint8_t           s_tx_pkt[64];
 static volatile uint16_t s_tx_head     = 0;
 static volatile uint16_t s_tx_tail     = 0;
 static volatile bool     s_tx_busy     = false;
-static volatile uint32_t s_tx_drop_cnt = 0;
-static volatile bool     s_connected   = false;
-static volatile bool     s_prev_dtr    = false;
+static volatile uint32_t s_tx_drop_cnt        = 0;
+static volatile uint32_t s_usb_reset_cnt      = 0;
+static volatile uint32_t s_usb_reset_busy_cnt = 0;
+static volatile bool     s_connected          = false;
+static volatile bool     s_prev_dtr           = false;
 #define TX_LINE_SZ 256U
 static uint8_t           s_line_buf[TX_LINE_SZ];
-static uint16_t          s_line_len    = 0;
-static bool              s_line_ovf    = false;
+static uint16_t          s_line_len           = 0;
+static uint32_t          s_line_ovf_bytes     = 0;
+static bool              s_line_ovf           = false;
 
 void USB_IRQHandler(void) {
     USBD_API->hw->ISR(s_hUsb);
@@ -113,7 +116,9 @@ static ErrorCode_t bulk_out_hdlr(USBD_HANDLE_T hUsb, void *data, uint32_t event)
 
 static ErrorCode_t on_usb_reset(USBD_HANDLE_T hUsb) {
     (void)hUsb;
-    // N16: recover armed TX/RX state on USB bus reset (runs in USB ISR context)
+    // N16 + NIT-1: recover armed TX/RX state on USB bus reset and count armed resets
+    s_usb_reset_cnt++;
+    if (s_tx_busy) s_usb_reset_busy_cnt++;
     s_tx_busy   = false;
     s_tx_head   = s_tx_tail;
     s_rx_queued = false;
@@ -195,7 +200,20 @@ void usb_cdc_disconnect(void) {
 
 bool usb_cdc_connected(void) { return s_connected; }
 
-uint32_t usb_cdc_tx_drops(void) { return s_tx_drop_cnt; }
+uint32_t usb_cdc_tx_drops(void)       { return s_tx_drop_cnt; }
+uint32_t usb_cdc_reset_cnt(void)      { return s_usb_reset_cnt; }
+uint32_t usb_cdc_reset_busy_cnt(void) { return s_usb_reset_busy_cnt; }
+
+// NIT-3: discard and count any staged fragment lacking '\n' at end of SCPI line
+void usb_cdc_discard_partial(void) {
+    uint32_t n = (uint32_t)s_line_len + s_line_ovf_bytes;
+    if (n > 0U) {
+        s_tx_drop_cnt += n;
+        s_line_len       = 0;
+        s_line_ovf_bytes = 0;
+        s_line_ovf       = false;
+    }
+}
 
 int usb_cdc_getc(void) {
     if (s_rx_head == s_rx_tail) return -1;
@@ -204,12 +222,13 @@ int usb_cdc_getc(void) {
     return c;
 }
 
-// Commit staged response line atomically into TX ring (N4: whole line or drop)
+// Commit staged response line atomically into TX ring (N4 + NIT-2: whole line or exact byte drop)
 static bool usb_cdc_commit_line(void) {
     if (s_line_ovf) {
-        s_tx_drop_cnt += TX_LINE_SZ;
-        s_line_len = 0;
-        s_line_ovf = false;
+        s_tx_drop_cnt   += (uint32_t)s_line_len + s_line_ovf_bytes;
+        s_line_len       = 0;
+        s_line_ovf_bytes = 0;
+        s_line_ovf       = false;
         return false;
     }
     if (s_line_len == 0U) return true;
@@ -234,16 +253,19 @@ static bool usb_cdc_commit_line(void) {
 bool usb_cdc_write(const uint8_t *buf, uint32_t len) {
     if (len == 0U) return false;
     if (!s_connected) {
-        s_line_len = 0;
-        s_line_ovf = false;
+        s_line_len       = 0;
+        s_line_ovf_bytes = 0;
+        s_line_ovf       = false;
         return false;
     }
     bool ok = true;
     for (uint32_t i = 0; i < len; i++) {
         uint8_t b = buf[i];
-        if (!s_line_ovf) {
-            if (s_line_len < TX_LINE_SZ) s_line_buf[s_line_len++] = b;
-            else                         s_line_ovf = true;
+        if (!s_line_ovf && s_line_len < TX_LINE_SZ) {
+            s_line_buf[s_line_len++] = b;
+        } else {
+            s_line_ovf = true;
+            s_line_ovf_bytes++;
         }
         if (b == '\n') {
             if (!usb_cdc_commit_line()) ok = false;

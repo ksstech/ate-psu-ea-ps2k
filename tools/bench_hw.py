@@ -76,9 +76,22 @@ class Keysight34465A:
 
 
 def find_ea_ports() -> list[tuple[str, str]]:
-    """Return [(COMx, PNPDeviceID)] for connected EA VID_232E&PID_0018 CDC ports on Windows."""
+    """Return [(port, id_str)] for connected EA VID_232E&PID_0018 CDC ports (Windows & Linux)."""
     if sys.platform != "win32":
-        return []
+        from pathlib import Path
+        found = []
+        for tty in sorted(Path("/sys/class/tty").glob("ttyACM*")):
+            dev_dir = (tty / "device").resolve()
+            usb_dir = dev_dir.parent
+            try:
+                vid = (usb_dir / "idVendor").read_text().strip().lower()
+                pid = (usb_dir / "idProduct").read_text().strip().lower()
+                if vid == "232e" and pid == "0018":
+                    ser = (usb_dir / "serial").read_text().strip() if (usb_dir / "serial").exists() else ""
+                    found.append((f"/dev/{tty.name}", f"USB\\VID_232E&PID_0018\\{ser}"))
+            except OSError:
+                pass
+        return found
     ps = (
         "Get-CimInstance Win32_PnPEntity | "
         "Where-Object { $_.PNPDeviceID -like '*VID_232E*PID_0018*' -and $_.Name -match 'COM\\d+' } | "

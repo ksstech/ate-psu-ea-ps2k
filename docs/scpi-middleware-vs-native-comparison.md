@@ -1,12 +1,12 @@
-# Comprehensive SCPI Comparison & Migration Report: RPi5 Middleware vs. Native PSU Firmware (`0.5.2`)
+# Comprehensive SCPI Comparison & Migration Report: RPi5 Middleware vs. Native PSU Firmware (`0.5.6`)
 
-**Purpose:** Exhaustive, source-verified comparison between the emulated TCP/SCPI protocol implemented in the RPi5 middleware (`eez-ea-ps2k/psu_ps2k_bridge.py` v1.1.0) and the native USB CDC SCPI-style subset firmware running directly inside the EA-PS 2342-06B (`firmware/app/scpi.c` v`0.5.2`), detailing every syntactic, semantic, transport, and behavioral difference required to retire the RPi5 middleware and upgrade both **`ate-pdu-ext6ch`** and **`eez-ea-ps2k` (EEZ Studio)** to communicate directly with the PSU.
+**Purpose:** Exhaustive, source-verified comparison between the emulated TCP/SCPI protocol implemented in the RPi5 middleware (`eez-ea-ps2k/psu_ps2k_bridge.py` v1.1.0) and the native USB CDC SCPI-style subset firmware running directly inside the EA-PS 2342-06B (`firmware/app/scpi.c` v`0.5.6`), detailing every syntactic, semantic, transport, and behavioral difference required to retire the RPi5 middleware and upgrade both **`ate-pdu-ext6ch`** and **`eez-ea-ps2k` (EEZ Studio)** to communicate directly with the PSU.
 
 **Verified Source Baselines:**
-- RPi5 Middleware: `z-repo/eez/eez-ea-ps2k/psu_ps2k_bridge.py` (`v1.1.0`), `psu-ps2k-monitor.py`, `99-ate-psu-ps2k.rules`
+- RPi5 Middleware (retired 2026-12-14): `z-repo/eez/eez-ea-ps2k/psu_ps2k_bridge.py` (`v1.1.0`), `psu-ps2k-monitor.py`, replaced by RPi5 `ser2net.yaml` (`tcp(nodelay=true),5025` ↔ `/dev/ate-psu-ps2k`) + VirtualHere Option B2
 - EEZ Studio Extension: `z-repo/eez/eez-ea-ps2k/eezstudio/package.json` (`v1.0.38`), `psu_ps2k.idf`, `psu_ps2k.sdl`
-- ATE PDU Firmware: `z-projects/ate-pdu-ext6ch/firmware/components/psu_ea/psu_ea.c`, `psu_ea.h`, `scpi-client/scpi_client.c`, `sdkconfig.defaults`
-- Native PSU Firmware: `firmware/app/scpi.c` (`0.5.2`), `firmware/app/riser_link.c`, `firmware/app/usb_desc_app.c`, `firmware/app/main.c` (`32,032 / 36,864` B, `4,832` B free) + `OpenRiser v5.07` (`6,656 / 32,768` B)
+- ATE PDU Firmware: `z-projects/ate-pdu-ext6ch/firmware/components/psu_ea/psu_ea.c`, `psu_ea.h`, `scpi-client/scpi_client.c`, `scl_usb.c` (`0.1.0.2` → `0.1.0.8`, migrated)
+- Native PSU Firmware: `firmware/app/scpi.c` (`0.5.6`), `firmware/app/riser_link.c`, `firmware/app/usb_desc_app.c`, `firmware/app/main.c` (`32,900 / 36,864` B, `3,964` B free) + `OpenRiser v5.08` (`6,656 / 32,768` B)
 
 ---
 
@@ -14,11 +14,12 @@
 
 Retiring the RPi5 middleware (`psu_ps2k_bridge.py`) eliminates three layers of fragility (Linux udev/USB autosuspend, Python binary protocol translation, and RPi5 service uptime), **but introduces two fundamental shifts** that must be handled cleanly in both `ate-pdu-ext6ch` and `eez-ea-ps2k`:
 
-### 1.1 Target Architecture: VirtualHere USB Sharing (Zero RPi5 SCPI Middleware)
-- The **EA-PS 2342-06B** (`VID=0x232E, PID=0x0018`, USB CDC-ACM IAD `0xEF/0x02/0x01`, `USB_CONFIG_SELF_POWERED`, Serial `"PS2342OPEN"`) connects to the RPi5 via USB and is shared over LAN via **VirtualHere** (transparent USB-over-IP; **no** Python serial↔SCPI gateway/emulation stack on the RPi5).
-- VirtualHere handles single-client USB device ownership/arbitration at the USB layer — replacing the RPi5 bridge's `LOCK` / `UNLOCK` / `LOCK?` / `BRIDGE:VERS?` / `DEV?` commands completely.
-- Every client (**`eez-ea-ps2k` / EEZ Studio** and **`ate-pdu-ext6ch`**) therefore speaks **pure native SCPI-99 directly to the PSU firmware (`0.4.1-ate`)** without any middleware translation.
-  - *(Note: VirtualHere exposes the PSU as a standard local USB CDC COM/`ttyACM` port on Windows/Linux/macOS for EEZ Studio; how `ate-pdu-ext6ch` connects to VirtualHere's USB-over-IP stream is handled in the `ate-pdu-ext6ch` transport layer — all SCPI syntax differences below apply identically regardless of transport.)*
+### 1.1 Target Architecture: RPi5 Option B2 (`ser2net` Raw `:5025` + VirtualHere, Zero SCPI Middleware)
+- The **EA-PS 2342-06B** (`VID=0x232E, PID=0x0018`, USB CDC-ACM IAD `0xEF/0x02/0x01`, `USB_CONFIG_SELF_POWERED`, Serial `"PS2342OPEN"`) connects to the RPi5 (`vh-rp5` / `192.168.1.6`) via USB. The legacy Python binary-protocol gateway stack (`ate-psu-ps2k-bridge.service`, `ate-psu-ps2k-monitor.*`, `/opt/ate-psu-ps2k/`) is **retired**.
+- **RPi5 Option B2 (dual one-at-a-time raw transport):**
+  - **TCP (`192.168.1.6:5025`):** `ser2net` (`tcp(nodelay=true),5025` ↔ `/dev/ate-psu-ps2k`, `115200n81,local`, `max-connections: 1`, `kickolduser: false`, `timeout: 30`, zero protocol translation). Opens `/dev/ate-psu-ps2k` only while a TCP client is connected (`ate-pdu-ext6ch` in `sclTR_TCP` mode or EEZ Studio TCP).
+  - **USB (VirtualHere `vh-rp5:7575`):** `232e/18` is un-ignored so workstations can attach the PSU as a local COM/`ttyACM` port whenever `:5025` is idle (`PSU:LINK OFF`) for direct USB flashing/calibration or EEZ Studio Serial.
+- Every client (**`eez-ea-ps2k` / EEZ Studio** and **`ate-pdu-ext6ch`**) speaks **pure native SCPI-99 directly to the PSU firmware (`0.5.6`)** without any middleware translation.
 
 ### 1.2 Protocol Paradigm Shift: Custom Request-Reply vs. Standard SCPI-99
 The RPi5 middleware did **not** implement standard SCPI-99. It invented a custom line protocol with four major structural differences from standard IEEE 488.2 / SCPI-99 (which our native PSU firmware implements):
@@ -92,7 +93,7 @@ Every single command implemented in `psu_ps2k_bridge.py` (`v1.1.0`) is compared 
 | `MEAS:CURR? <ch>` | `0.5000` | `INST:NSEL <ch>;MEAS:CURR?` | `0.500` | **Syntax change** + 3 decimals |
 | `MEAS:ALL? <ch>` | `v,i,on,CC\|CV,trk` | `INST:NSEL <ch>;MEAS:ALL?` | `v,i,on,CC\|CV,trk` | **Syntax change** (channel via `INST:NSEL`, not trailing arg!) |
 | `MEAS:BOTH?` | `v1,i1,on1,m1,t1\|v2,i2,on2,m2,t2` | **`MEAS:BOTH?`** | `v1,i1,on1,m1,t1\|v2,i2,on2,m2,t2` (3 dec) | **100% DROP-IN MATCH in `0.4.2-ate`!** |
-| `MEAS:STAT:BOTH?` | `v,i,on,m,trk,ovp,ocp,opp,otp,rem\|...` | **`MEAS:STAT:BOTH?`** | `v,i,on,m,trk,ovp,ocp,opp,otp,rem\|...` | **100% DROP-IN MATCH in `0.4.1-ate`!** |
+| `MEAS:STAT:BOTH?` | `v,i,on,m,trk,ovp,ocp,opp,otp,rem\|...` | **`MEAS:STAT:BOTH?`** | `v,i,on,m,trk,ovp,ocp,opp,otp,rem,comm_ok,reset_fault,comm_fault\|...` | **13-field superset in `0.5.6`** (`R7(a)`: backward-compatible with 10-field parsers; `ate-pdu-ext6ch` `0.1.0.5+` reads all 13) |
 | `SETP:BOTH?` | `v1,i1,on1,trk\|v2,i2,on2,trk` | **`SETP:BOTH?`** | `v1,i1,on1,trk\|v2,i2,on2,trk` | **100% DROP-IN MATCH in `0.4.1-ate`!** |
 | `SETP? <ch>` | `v,i,on,trk` | `INST:NSEL <ch>;APPL?` (or parse `SETP:BOTH?`) | `v,i` (2 fields) | **Different** (`APPL?` omits `on,trk`; `SETP:BOTH?` has all 4) |
 | `VOLT:SET? <ch>` | `12.0000` | `INST:NSEL <ch>;VOLT?` | `12.000` | **Syntax change** |

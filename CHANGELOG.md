@@ -3,6 +3,16 @@
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.  
 **Version schemes (`G3`):** Entries in this file use repository milestone numbers (`0.0.x`), while on-device firmware versions (`SYST:FW:VER?`) follow independent component versions: Front `LPC1752` (`0.5.x`), Riser `LPC1315` (`v5.0x`), and Resident Updater (`0.2.x`).
 
+## 0.0.27 - 2026-12-14 (Front 0.5.6: R7(a) 13-Field MEAS:STAT:BOTH?, NIT-1..NIT-3/NIT-5, Cross-Platform Linux Flasher & D16/D17 Docs)
+
+- **`Front 0.5.6` (`32,900 / 36,864` B Flash, `3,964` B free; RAM `.data=92 B`, `.bss=2,836 B`, `2,928 B` total, `9,360 B` stack headroom below `MSP=0x10003000`; `CRC32=0x239B52B7`, zero warnings; `SYST:FW:VER? -> 0.5.6,5.08,5.08,0.2.0`):**
+  - **`R7(a)` (`firmware/app/scpi.c`, `firmware/app/riser_link.c`):** Appended `,<comm_ok>,<reset_fault>,<comm_fault>` (fields 11–13) to each half of `MEAS:STAT:BOTH?` (backward-compatible with 10-field parsers; activates `xCheckCommOk()` in `ate-pdu-ext6ch` `0.1.0.5+`), and cleared `RSTAT_OUT_ON` when `comm_ok` drops to `false` (`> 500 ms` silence).
+  - **`NIT-1` / `NIT-2` / `NIT-3` (`firmware/dumper/usb_cdc.h`, `firmware/app/usb_cdc_app.c`, `firmware/app/scpi.c`):** Added `usbrst=` and `rstbusy=` counters in `DIAG:STATE?`, exact overflow byte counting in `usb_cdc_commit_line()`, and `usb_cdc_discard_partial()` at end of `scpi_process_line()`.
+  - **Linux RPi5 flashing (`tools/bench_hw.py`):** Added `/sys/class/tty/ttyACM*` discovery in `find_ea_ports()` so `tools/flash_front.py` and `tools/flash_riser.py` run natively on RPi5 Linux as well as Windows (`Front 0.5.6` flashed & verified on `vh-rp5` in **`1.27 s`**).
+  - **Live Verification (`192.168.1.6:5025` + `ate-pdu-ext6ch` `192.168.1.59`):** Confirmed 13-field `MEAS:STAT:BOTH?`, `DIAG:LINK:DROP 1200` → `comm_ok=0,on=0`, `SYS: usbrst=2 rstbusy=0`, and PDU `PSU:STAT? = UP` / `PSU:VER? = 0.5.6,5.08,5.08,0.2.0`.
+- **`D16 / D17` (`docs/scpi-middleware-vs-native-comparison.md`, `docs/stage3-bench-verification.md`, `README.md`):** Reconciled docs with `0.5.6` (13-field `MEAS:STAT:BOTH?`) and live RPi5 Option B2 (`ser2net` `tcp(nodelay=true),5025`, `timeout: 30`, `kickolduser: false` + VirtualHere).
+- **Files Updated:** `firmware/dumper/usb_cdc.h`, `firmware/app/usb_cdc_app.c`, `firmware/app/riser_link.c`, `firmware/app/scpi.c`, `tools/bench_hw.py`, `docs/scpi-middleware-vs-native-comparison.md`, `docs/stage3-bench-verification.md`, `README.md`, `CHANGELOG.md`.
+
 ## 0.0.26 - 2026-12-14 (Audit Close-Out Housekeeping: G1–G6)
 
 - **`G1` (`docs/stage3-bench-verification.md` §6):** Recorded explicit decision that `firmware/riser/startup_riser.c:49-57` ends at IRQ 24 (ADC) because IRQs 25–31 are never enabled in NVIC; full 32-IRQ padding deferred to next riser build (`v5.09`).
