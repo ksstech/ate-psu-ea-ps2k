@@ -2,11 +2,11 @@
 
 Custom open-source bare-metal firmware, reverse-engineering documentation, and automated bench calibration/HIL tooling for the **EA Elektro-Automatik PS 2000 B Triple** laboratory power supply (verified on bench unit **EA-PS 2342-06B**, Article `39200120`, S/N `2818700657`, stock `V3.02` + `V4.06`).
 
-## Current Production Release (`SYST:FW:VER?` → `0.5.4,5.08,5.08,0.2.0`)
+## Current Production Release (`SYST:FW:VER?` → `0.5.5,5.08,5.08,0.2.0`)
 
 | MCU / Region | Firmware | Size / Capacity | Free | Key Capabilities |
 | :--- | :--- |---:|---:| :--- |
-| Front `LPC1752` App (`0x2000..0xAFFF`) | **`0.5.4`** | `32,332 / 36,864` B | `4,532` B | Native SCPI-style subset over USB CDC (`115200`, all-or-nothing non-blocking `1 KB` TX ring, DTR-edge-only flush), ACK-aware IEEE 488.2 `*OPC?`/`*WAI`, overflow-safe parsers & `-363`/`-350`/`-221` error queue, safe tracking contract, fast ATE queries (`MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `OUTP:ALL`, `SYST:FW:VER?`), Gray-code encoder HMI, `20 mV` OFF-only zero suppression, wear-leveled Sector 15 NVM (per-channel committed-cal isolation), `4 s` WWDT auto-recovery |
+| Front `LPC1752` App (`0x2000..0xAFFF`) | **`0.5.5`** | `32,564 / 36,864` B | `4,300` B | Native SCPI-style subset over USB CDC (`115200`, line-atomic `256 B` staged non-blocking `1 KB` TX ring, `USB_Reset_Event` recovery, DTR-edge-only flush), ACK-aware IEEE 488.2 `*OPC?`/`*WAI`, overflow-safe parsers & `-363`/`-350`/`-221` error queue, safe tracking contract (both-channel `OUTP:PROT:CLE`), fast ATE queries (`MEAS:BOTH?`, `MEAS:STAT:BOTH?`, `OUTP:ALL`, `SYST:FW:VER?`), Gray-code encoder HMI, `20 mV` OFF-only zero suppression, wear-leveled Sector 15 NVM (per-channel committed-cal isolation), `4 s` WWDT auto-recovery |
 | Front `LPC1752` Resident Updater (`0xB000..0xDFFF`) | **`0.2.0`** | `11,968 / 12,288` B | `320` B | Combined hands-free USB CDC IAP updater for Front (`0x2000..0xAFFF`) and selective CH1/CH2 `LPC1315` UART ISP flashing (`NO CRP` `0x02FC = 0xFFFFFFFF` enforced in firmware; resident image built from `98d1d69`) |
 | CH1 & CH2 `LPC1315` Risers (`0x0000..0x7FFF`) | **`OpenRiser v5.08`** | `6,656 / 32,768` B | `26,112` B | Direct Flash boot (`< 360 ms`), `13-bit` (`8.79 kHz`) PWM (OFF-only guarded reconfig with zeroed `V_set` preload when slew enabled), `1.0 MHz` `32×` oversampled ADC + median + `shift-3` IIR, symmetric quadratic voltage bow trim (`CAL:QUAD`), zeroed-ref slew soft-start (`VOLT:SLEW`), critically damped constant-power foldback (`POW:LIM`), `250 ms` `WWDT` + boot/comm-loss sync interlock, pre-median `32×`-oversampled `V_min`/`I_peak` latch (`~1 ms` window per `~5.5 ms` pass), NTC plausibility + all stock OVP/OCP/OPP/OTP/thermal-PWM protections |
 
@@ -19,7 +19,7 @@ Custom open-source bare-metal firmware, reverse-engineering documentation, and a
 
 | Path | Description |
 |---|---|
-| `firmware/app/` | Bare-metal `LPC1752` front-panel application (`0.5.4`, native SCPI-style subset, HMI, Sector 15 NVM). |
+| `firmware/app/` | Bare-metal `LPC1752` front-panel application (`0.5.5`, native SCPI-style subset, HMI, Sector 15 NVM). |
 | `firmware/riser/` | Bare-metal `LPC1315` riser firmware (`OpenRiser v5.08`, Flash-linked with hard-pinned `NO CRP`). |
 | `firmware/updater/` & `firmware/updater_installer/` | Combined resident `0xB000` Front + Riser Mini-Updater (`0.2.0`) and hands-free installer. |
 | `tools/` | Hands-free page-0-last flashers (`flash_front.py`, `flash_riser.py`), `NO CRP` image auditor (`patch_lpc1315_flash.py`), Keysight `34465A` calibration (`cal_voltage_dmm.py`, `cal_current_dmm.py`), and HIL/scope suites (`hil_test.py`, `test_inc1_safety.py`, `test_inc2_ate.py`, `test_inc3_scope.py`, `test_riser_r3.py`, `test_release_051.py`, `test_front_panel.py`). |

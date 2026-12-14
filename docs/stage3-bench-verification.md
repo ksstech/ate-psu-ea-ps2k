@@ -1,7 +1,7 @@
 # Stage 3 Implementation & Live Bench Verification Report
 
 **Target Unit:** EA Elektro-Automatik `PS 2342-06B` (Art. `39200120`, S/N `2818700657`, Dual `0–42 V / 6 A / 100 W`)  
-**Firmware Versions (`SYST:FW:VER?`):** `0.5.4,5.08,5.08,0.2.0` — Front `0.5.4` (`LPC1752`), CH1 & CH2 `OpenRiser v5.08` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.0` (`0xB000`, built from `98d1d69`)  
+**Firmware Versions (`SYST:FW:VER?`):** `0.5.5,5.08,5.08,0.2.0` — Front `0.5.5` (`LPC1752`), CH1 & CH2 `OpenRiser v5.08` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.0` (`0xB000`, built from `98d1d69`)  
 **Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`), Rigol `MHO98` oscilloscope (`192.168.1.54:5555`, S/N `MHO9A27AM00026`), and Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, FW `2.2.0`)
 
 ---
@@ -13,7 +13,7 @@ All three MCUs remain 100% reversible to stock (`V3.02` + `V4.06`): factory fron
 | MCU / Region | Address | Size | Used | Free | Role |
 |---|---|---:|---:|---:|---|
 | Front `LPC1752` Bootloader (S0–S1) | `0x0000..0x1FFF` | `8,192` B | `7,776` B | — | **Stock `PS2000T` USB MSC (untouched, read-only)** |
-| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`32,332` B** | **`4,532` B** | Native SCPI-style subset + all-or-nothing USB TX + ACK-aware `*OPC?` + HMI (`0.5.4`) |
+| Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`32,564` B** | **`4,300` B** | Native SCPI-style subset + line-atomic USB TX + `USB_Reset_Event` + ACK-aware `*OPC?` + HMI (`0.5.5`) |
 | Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | **`11,968` B** | **`320` B** | Combined Front + selective CH1/CH2 Riser ISP updater (`0.2.0`, `UPD1` — **resident binary built from `98d1d69`** prior to `L3` `sysinit.c` swap; next updater rebuild will bump version to `0.2.1` with `L3` + `L6` `GPREG` clear) |
 | Front `LPC1752` Factory Cal (S14) | `0xE000..0xEFFF` | `4,096` B | `288` B | — | **Stock `FLASH_CAL` (untouched, read-only)** |
 | Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 persistent settings (`*SAV`/`*RCL`, long-press `PRESET`) + committed `CAL`/`QUAD` overlays *(M12 accepted trade-off: single-sector ~100 ms wrap erase every 16 saves; power loss during erase falls back safely to factory cal + defaults)* |
@@ -186,7 +186,7 @@ Stock `V4.06` configures all 4 PWM timers as **10-bit (`35.16 kHz`)** while fact
   - Copies CH1 `v_set`, `i_set`, `ovp`, `ocp`, `v_slew_cps`, and `p_soft_raw` to CH2 so both channels start identically configured.
 - **While Tracking Is Active:**
   - Any setpoint or limit change (`VOLT`, `CURR`, `APPL`, `VOLT:PROT`, `CURR:PROT`, `VOLT:SLEW`, `POW:LIM`, or front-panel encoders) mirrors across CH1 ↔ CH2.
-  - `OUTP ON/OFF` mirrors across both channels (refused on both if either channel has an active fault/alarm).
+  - `OUTP ON/OFF` mirrors across both channels (refused on both if either channel has an active fault/alarm); `OUTP:PROT:CLE` acknowledges both channels while tracking is active.
   - **Coupled Alarm Shutdown:** An alarm or fault trip (`OVP`, `OCP`, `OPP`, `OT`, riser reset, or comm loss) on either channel immediately clears `out_req` on **both** channels.
 - **Boot / `*RCL` With `tracking == 1`:**
   - Both outputs start OFF and CH1's tracked parameters apply consistently to both channels.

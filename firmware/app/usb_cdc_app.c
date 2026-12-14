@@ -37,6 +37,10 @@ static volatile bool     s_tx_busy     = false;
 static volatile uint32_t s_tx_drop_cnt = 0;
 static volatile bool     s_connected   = false;
 static volatile bool     s_prev_dtr    = false;
+#define TX_LINE_SZ 256U
+static uint8_t           s_line_buf[TX_LINE_SZ];
+static uint16_t          s_line_len    = 0;
+static bool              s_line_ovf    = false;
 
 void USB_IRQHandler(void) {
     USBD_API->hw->ISR(s_hUsb);
@@ -107,6 +111,17 @@ static ErrorCode_t bulk_out_hdlr(USBD_HANDLE_T hUsb, void *data, uint32_t event)
     return LPC_OK;
 }
 
+static ErrorCode_t on_usb_reset(USBD_HANDLE_T hUsb) {
+    (void)hUsb;
+    // N16: recover armed TX/RX state on USB bus reset (runs in USB ISR context)
+    s_tx_busy   = false;
+    s_tx_head   = s_tx_tail;
+    s_rx_queued = false;
+    s_prev_dtr  = false;
+    s_connected = false;
+    return LPC_OK;
+}
+
 static ErrorCode_t on_set_line_code(USBD_HANDLE_T hCDC, CDC_LINE_CODING *lc) {
     (void)hCDC; (void)lc;
     s_connected = true;
@@ -135,10 +150,11 @@ void usb_cdc_init(void) {
     while ((LPC_USB->USBClkSt & 0x12) != 0x12) {}
 
     memset(&usb_param, 0, sizeof(usb_param));
-    usb_param.usb_reg_base = LPC_USB_BASE + 0x200;
-    usb_param.max_num_ep   = 3;
-    usb_param.mem_base     = USB_STACK_MEM_BASE;
-    usb_param.mem_size     = USB_STACK_MEM_SIZE;
+    usb_param.usb_reg_base    = LPC_USB_BASE + 0x200;
+    usb_param.max_num_ep      = 3;
+    usb_param.mem_base        = USB_STACK_MEM_BASE;
+    usb_param.mem_size        = USB_STACK_MEM_SIZE;
+    usb_param.USB_Reset_Event = on_usb_reset;
 
     desc.device_desc      = (uint8_t *)USB_DeviceDescriptor;
     desc.string_desc      = (uint8_t *)USB_StringDescriptor;
@@ -188,22 +204,51 @@ int usb_cdc_getc(void) {
     return c;
 }
 
-// Non-blocking all-or-nothing TX enqueue (H3 + A1 + N4): never truncates mid-line, counts dropped bytes
-bool usb_cdc_write(const uint8_t *buf, uint32_t len) {
-    if (!s_connected || len == 0U) return false;
+// Commit staged response line atomically into TX ring (N4: whole line or drop)
+static bool usb_cdc_commit_line(void) {
+    if (s_line_ovf) {
+        s_tx_drop_cnt += TX_LINE_SZ;
+        s_line_len = 0;
+        s_line_ovf = false;
+        return false;
+    }
+    if (s_line_len == 0U) return true;
     bool ok = true;
     NVIC_DisableIRQ(USB_IRQn);
-    if (len > (uint32_t)tx_ring_free()) {
-        s_tx_drop_cnt += len;
+    if (!s_connected || (uint32_t)s_line_len > (uint32_t)tx_ring_free()) {
+        s_tx_drop_cnt += s_line_len;
         ok = false;
     } else {
-        for (uint32_t i = 0; i < len; i++) {
-            s_tx_ring[s_tx_head] = buf[i];
+        for (uint16_t i = 0; i < s_line_len; i++) {
+            s_tx_ring[s_tx_head] = s_line_buf[i];
             s_tx_head = (uint16_t)((s_tx_head + 1U) & TX_RING_MASK);
         }
     }
     usb_tx_kick_locked();
     NVIC_EnableIRQ(USB_IRQn);
+    s_line_len = 0;
+    return ok;
+}
+
+// Non-blocking line-atomic TX enqueue (H3 + A1 + N4): stages until '\n', commits whole line or drops
+bool usb_cdc_write(const uint8_t *buf, uint32_t len) {
+    if (len == 0U) return false;
+    if (!s_connected) {
+        s_line_len = 0;
+        s_line_ovf = false;
+        return false;
+    }
+    bool ok = true;
+    for (uint32_t i = 0; i < len; i++) {
+        uint8_t b = buf[i];
+        if (!s_line_ovf) {
+            if (s_line_len < TX_LINE_SZ) s_line_buf[s_line_len++] = b;
+            else                         s_line_ovf = true;
+        }
+        if (b == '\n') {
+            if (!usb_cdc_commit_line()) ok = false;
+        }
+    }
     return ok;
 }
 

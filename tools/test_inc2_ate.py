@@ -303,6 +303,88 @@ def main():
         psu.write("CAL:SEC:STAT ON")
         print("[PASS] 8. N15 20/20 single-line OUTP:PROT:CLE;*OPC?;OUTP ON;SYST:ERR? passed + N12 WDT-while-ON refused (-200)")
 
+        # 9. N4: Line-level atomic TX under stall WITHOUT purge (every line must match ^\d+\.\d{3}$)
+        print("\n--- N4: Line-Atomic TX Under Stall (No Purge, Regex Check) ---")
+        psu.write("*RST")
+        time.sleep(0.25)
+        psu.write("INST:NSEL 2;VOLT 5.000;CURR 0.500;OUTP ON;*WAI")
+        time.sleep(0.2)
+        sys_n4_pre = parse_sys_kv(psu.query_block("DIAG:STATE?"))
+        drop_pre = int(sys_n4_pre["txdrop"])
+        # Flood 300x10 chained MEAS:VOLT? (~21,000 B > Windows usbser.sys RX buf + 1 KB TX ring)
+        chain10 = ";".join(["MEAS:VOLT?"] * 10)
+        for _ in range(300):
+            psu.write(chain10)
+            time.sleep(0.008)
+        # Do NOT purge! Read every single line that arrives until timeout
+        pat = re.compile(r"^\d+\.\d{3}$")
+        n4_lines = []
+        n4_bad = []
+        while True:
+            try:
+                ln = psu.ser.readline(timeout=0.35).strip()
+            except Exception:
+                break
+            if not ln:
+                break
+            n4_lines.append(ln)
+            if not pat.match(ln):
+                n4_bad.append(ln)
+        sys_n4_post = parse_sys_kv(psu.query_block("DIAG:STATE?"))
+        drop_post = int(sys_n4_post["txdrop"])
+        psu.write("OUTP OFF;*WAI")
+        print(f"N4 stall (no purge): lines_read={len(n4_lines)}, failed={len(n4_bad)}, txdrop={drop_pre}->{drop_post}")
+        if len(n4_lines) < 100 or len(n4_bad) > 0 or drop_post <= drop_pre:
+            raise RuntimeError(f"N4 FAIL: read={len(n4_lines)} bad={n4_bad[:5]} txdrop={drop_pre}->{drop_post}")
+        print("[PASS] 9. N4 line-atomic TX verified under real TX-ring overflow without purge (0 malformed lines)")
+
+        # 10. N17: Tracking mode OUTP:PROT:CLE acknowledges both channels (CH2 tripped, CH1 selected)
+        print("\n--- N17: Tracking OUTP:PROT:CLE Both-Channel Ack ---")
+        psu.write("*RST")
+        time.sleep(0.25)
+        drain_errors(psu)
+        psu.write("CAL:SEC:STAT OFF,2342")
+        psu.write("INST:NSEL 1;VOLT 2.000;CURR 0.500;OUTP:TRAC ON")
+        psu.query("OUTP ON;*OPC?")
+        psu.write("INST:NSEL 2;DIAG:RISER:FAULT OPP")
+        t_trip = time.monotonic()
+        while time.monotonic() - t_trip < 1.5:
+            if psu.query("OUTP:ALL?") == "0,0":
+                break
+            time.sleep(0.04)
+        if psu.query("OUTP:ALL?") != "0,0":
+            raise RuntimeError("N17 setup FAIL: CH2 OPP did not trip both channels OFF")
+        psu.write("DIAG:RISER:FAULT OFF")
+        # Select CH1 (un-faulted channel) and clear + re-enable on a single line
+        psu.write("INST:NSEL 1;OUTP:PROT:CLE;*OPC?;OUTP ON;SYST:ERR?")
+        opc_n17 = psu.ser.readline(timeout=1.5).strip()
+        err_n17 = psu.ser.readline(timeout=1.5).strip()
+        all_n17 = psu.query("*WAI;OUTP:ALL?")
+        psu.write("OUTP:ALL OFF;OUTP:TRAC OFF;*WAI")
+        print(f"N17 tracking clear (CH2 tripped, CH1 selected): opc={opc_n17!r} err={err_n17!r} OUTP:ALL?={all_n17!r}")
+        if opc_n17 != "1" or not err_n17.startswith("0,") or all_n17 != "1,1":
+            raise RuntimeError(f"N17 FAIL: opc={opc_n17} err={err_n17} all={all_n17}")
+        print("[PASS] 10. N17 tracking OUTP:PROT:CLE cleared CH2 from CH1 and re-enabled both outputs")
+
+        # 11. N12 positive path: WDT injection while OFF resets riser safely and latches fault
+        print("\n--- N12 Positive Path: WDT Injection While OFF ---")
+        psu.write("INST:NSEL 1;OUTP OFF;*WAI")
+        drain_errors(psu)
+        psu.write("DIAG:RISER:FAULT WDT")
+        wdt_ok = psu.query("SYST:ERR?")
+        if not wdt_ok.startswith("0,"):
+            raise RuntimeError(f"N12 positive FAIL: WDT while OFF returned {wdt_ok!r}")
+        time.sleep(0.75)
+        r_lines = psu.query_block("DIAG:RISER?")
+        r1_line = r_lines[0] if r_lines else ""
+        errs_wdt = drain_errors(psu)
+        psu.write("OUTP:PROT:CLE;*WAI")
+        psu.write("CAL:SEC:STAT ON")
+        print(f"N12 WDT-while-OFF: {r1_line} | errs={errs_wdt}")
+        if "wdt=1" not in r1_line or not any(e.startswith("-310,") for e in errs_wdt):
+            raise RuntimeError(f"N12 positive FAIL: expected wdt=1 and -310, got {r1_line} / {errs_wdt}")
+        print("[PASS] 11. N12 WDT-while-OFF positive path verified (wdt=1, -310, recovered)")
+
         # Clean reset & save default clean settings so unit stays tidy
         psu.write("*RST")
         time.sleep(0.25)

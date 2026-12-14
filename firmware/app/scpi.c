@@ -10,7 +10,7 @@
 
 extern void usb_cdc_disconnect(void);
 
-#define FW_VERSION_STR     "0.5.4"
+#define FW_VERSION_STR     "0.5.5"
 #define FWUP_TOKEN         "A55A1234"
 #define CAL_SEC_PIN        "2342"
 #define CAL_SEC_TIMEOUT_MS 300000U // Auto-relock CAL:SEC after 5 minutes of inactivity
@@ -500,7 +500,12 @@ static void exec_one(char *cmd) {
     }
     if (ieq(cmd, "OUTP:PROT:CLE") || ieq(cmd, "OUTPUT:PROTECTION:CLEAR")) {
         g_remote = true;
-        psu_ack_alarms(s_sel_ch);
+        if (g_tracking) {
+            psu_ack_alarms(0);
+            psu_ack_alarms(1);
+        } else {
+            psu_ack_alarms(s_sel_ch);
+        }
         return;
     }
 

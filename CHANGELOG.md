@@ -2,6 +2,18 @@
 
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.
 
+## 0.0.25 - 2026-12-14 (Audit Round 5 Release: Front 0.5.5 — N16 USB Bus-Reset Recovery, N4 Line-Atomic TX, N17 Tracking Clear)
+
+- **`Front 0.5.5` (`32,564 / 36,864` B, `4,300` B free, `CRC32=0x9D8D16A6`, zero warnings; `SYST:FW:VER? -> 0.5.5,5.08,5.08,0.2.0`):**
+  - **`N16` (`firmware/app/usb_cdc_app.c`):** Registered `usb_param.USB_Reset_Event = on_usb_reset` (ISR callback clearing `s_tx_busy`, `s_tx_head = s_tx_tail`, `s_rx_queued`, `s_prev_dtr`, and `s_connected`) so a USB bus reset with an armed IN packet never wedges USB TX. Live-verified **5/5 PASS** (`62.0..78.0 ms`) via `tools/test_n16_usb_reset.py` (`pnputil /restart-device` after closing COM17 with an unread `DIAG:STATE?`).
+  - **`N4` (`firmware/app/usb_cdc_app.c`):** Added a `256 B` line staging buffer (`s_line_buf`, `usb_cdc_commit_line()`) that commits each complete `\n`-terminated SCPI response line atomically into `s_tx_ring` (or drops the entire line and counts its bytes in `s_tx_drop_cnt`). Live-verified without purging under real TX-ring overflow (`300 × 10` chained `MEAS:VOLT?`): **1,903 lines read, `0` malformed lines, `txdrop=0 -> 7,679` B** (`7,679 / 7 = 1,097` whole lines dropped; `1,903 + 1,097 = 3,000` exact).
+  - **`N17` (`firmware/app/scpi.c`):** In tracking mode (`g_tracking`), `OUTP:PROT:CLE` now acknowledges both CH1 and CH2 (`psu_ack_alarms(0); psu_ack_alarms(1);`), matching `psu_set_output()`. Live-verified with CH2 tripped and CH1 selected (`OUTP:PROT:CLE;*OPC?;OUTP ON;SYST:ERR?` → `1`, `0,"No error"`, `OUTP:ALL?=1,1`).
+  - **`N12` positive path & full regression (`tools/test_inc2_ate.py`):** **11/11 PASS** including 20/20 `N15`, `N4`, `N17`, and `N12` WDT-while-OFF (`wdt=1`, `-310,"System error"`, clean recovery).
+- **Files Added / Updated:**
+  - `firmware/app/usb_cdc_app.c`, `firmware/app/scpi.c`
+  - `tools/test_inc2_ate.py`, `tools/test_n16_usb_reset.py`
+  - `README.md`, `docs/stage3-bench-verification.md`, `CHANGELOG.md`
+
 ## 0.0.24 - 2026-12-13 (Audit Round 4 Maintenance Release: Front 0.5.4 + OpenRiser v5.08 — N15, N4, N5, N6, N12, N13 & Tool Polish)
 
 - **`OpenRiser v5.08` (`N13`, `firmware/riser/main.c`):**
@@ -9,7 +21,7 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
   - Built (`6,656 / 32,768` B, `26,112` B free, `CRP@0x2FC=0xFFFFFFFF`, `CRC32=0x3AD7CD6A`, zero warnings) and flashed to CH1 (`4.47 s`) and CH2 (`4.45 s`).
 - **`Front 0.5.4` (`N15`, `N4`, `N5`, `N6`, `N12`):**
   - **`N15` (`firmware/app/riser_link.{h,c}`):** Tracks `ack_poll_rx_cnt` / `ack_wait_fresh` when `RCTRL_ACK` is transmitted so `riser_wait_opc()` requires one additional post-ACK fresh `0x17` frame before returning, guaranteeing single-line `OUTP:PROT:CLE;*OPC?;OUTP ON;SYST:ERR?` never sees stale pre-ACK fault bits.
-  - **`N4` & `N5` (`firmware/app/usb_cdc_app.c`):** `usb_cdc_write()` now checks `tx_ring_free()` for all-or-nothing per-call enqueueing and counts dropped bytes in `s_tx_drop_cnt`; `on_set_ctrl_line()` flushes queued TX only on a `1 -> 0` DTR edge and never clears an armed `s_tx_busy`; `on_set_line_code()` leaves queued TX and `s_tx_busy` intact.
+  - **`N4` & `N5` (`firmware/app/usb_cdc_app.c`):** `usb_cdc_write()` now checks `tx_ring_free()` for per-call enqueueing and counts dropped bytes in `s_tx_drop_cnt` *(upgraded to full line-level atomicity in `0.5.5`)*; `on_set_ctrl_line()` flushes queued TX only on a `1 -> 0` DTR edge and never clears an armed `s_tx_busy`; `on_set_line_code()` leaves queued TX and `s_tx_busy` intact.
   - **`N6` (`firmware/app/riser_link.c`, `firmware/app/scpi.c`):** `riser_wait_opc()` waits only for live `comm_ok` channels (returning `false` if both are offline), and `*OPC?` always returns `1` per IEEE 488.2 while queueing `-300` on timeout.
   - **`N12` (`firmware/app/scpi.c`):** `DIAG:RISER:FAULT WDT` now refuses execution (`-200`) while the target channel is ON.
   - Built (`32,332 / 36,864` B, `4,532` B free, `CRC32=0x80A1E143`, zero warnings) and flashed via page-0-last `tools/flash_front.py` (`10.69 s`).
