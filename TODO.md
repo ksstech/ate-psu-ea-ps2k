@@ -16,7 +16,7 @@
 - [ ] **`N7` (Cold-soak NTC `[I] → [V]`):** Capture one `DIAG:RISER?` reading (`temp` / `os16`) after standing at `<= 5 °C` to promote the cold-ambient NTC divider margin from `[I]` to `[V]`.
 - [ ] **`NIT-1` (Discriminating `N16` `rstbusy >= 1` `[V]`):** Run immediate-close USB bus-reset test (`DIAG:RISER?;DIAG:RISER?`, no sleep before close) and record `rstbusy >= 1` from `DIAG:STATE?`.
 - [ ] **`G1` (Riser vector table padding, `v5.09`):** Pad `firmware/riser/startup_riser.c` from IRQ 24 through IRQ 31 if/when `OpenRiser v5.09` is built.
-- [ ] **`Updater 0.2.1` (only if/when rebuilt):** Bump version string to `"0.2.1"`, inherit `L3` (`sysinit.c` Flash wait-state order), add `L6` (`GPREG0` clear on entry), and verify size against the `320 B` free budget.
+- [~] **`Updater 0.2.1` (source complete, bench flash deferred):** Tier A + `L3` + `L6` built cleanly at **`11,168 / 12,288 B` (`1,120 B` free, `804 B` saved)**; resident bench PSU remains on `0.2.0` until next updater flash.
 
 ## Low Priority / Future Hardware & Feature Ideas
 

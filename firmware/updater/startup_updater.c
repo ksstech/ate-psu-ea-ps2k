@@ -49,10 +49,7 @@ void (*const g_pfnVectors[])(void) = {
     IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, // 12..15
     IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, // 16..19
     IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, // 20..23
-    USB_IRQHandler,                                                             // 24: USB
-    IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, // 25..28
-    IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, IntDefaultHandler, // 29..32
-    IntDefaultHandler, IntDefaultHandler,                                       // 33..34
+    USB_IRQHandler,                                                             // 24: USB (last enabled IRQ)
 };
 
 void ResetISR(void) {

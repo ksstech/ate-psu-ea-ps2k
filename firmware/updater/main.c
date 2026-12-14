@@ -1,5 +1,4 @@
 #include "chip.h"
-#include "stopwatch.h"
 #include "board_pins.h"
 #include "usb_cdc.h"
 #include "updater_abi.h"
@@ -9,11 +8,13 @@ extern void usb_cdc_disconnect(void);
 
 typedef void (*iap_fn_t)(uint32_t cmd[5], uint32_t res[5]);
 #define IAP_ROM ((iap_fn_t)0x1FFF1FF1UL)
+#define UPD_CCLK_HZ  96000000UL
+#define UPD_CCLK_KHZ 96000U
 
-static uint32_t s_cclk_khz = 96000;
 static uint8_t  s_page_buf[256] __attribute__((aligned(4)));
 static char     s_cmd_line[600];
 static bool     s_riser_isp[2];
+static uint32_t s_entry_gpreg0, s_entry_gpreg1;
 
 #define RISER_LPC1315_PID  0x3A010523UL
 #define RISER_ISP_RAM_BUF  0x10000400UL // Safe SRAM buffer above ROM ISP scratch
@@ -89,7 +90,7 @@ static bool iap_erase_app_sectors(void) {
     for (uint32_t sec = APP_START_SEC; sec <= APP_END_SEC; sec++) {
         uint32_t cmd[5] = {50, sec, sec, 0, 0}, res[5] = {0};
         if (iap_call_locked(cmd, res) != 0) return false;
-        cmd[0] = 52; cmd[1] = sec; cmd[2] = sec; cmd[3] = s_cclk_khz; cmd[4] = 0;
+        cmd[0] = 52; cmd[1] = sec; cmd[2] = sec; cmd[3] = UPD_CCLK_KHZ; cmd[4] = 0;
         if (iap_call_locked(cmd, res) != 0) return false;
     }
     return true;
@@ -110,7 +111,7 @@ static bool iap_write_page256(uint32_t addr, const uint8_t buf[256]) {
     cmd[1] = addr;
     cmd[2] = (uint32_t)(uintptr_t)buf;
     cmd[3] = 256;
-    cmd[4] = s_cclk_khz;
+    cmd[4] = UPD_CCLK_KHZ;
     if (iap_call_locked(cmd, res) != 0) return false;
 
     // Immediate readback verification
@@ -140,8 +141,8 @@ static void cmd_info(void) {
     usb_cdc_puts("APP_BASE: 0x");     usb_cdc_put_hex32(APP_BASE);     usb_cdc_puts("\r\n");
     usb_cdc_puts("APP_MAX_SIZE: ");   usb_cdc_put_u32(APP_MAX_SIZE);   usb_cdc_puts("\r\n");
     usb_cdc_puts("APP_VALID: ");      usb_cdc_puts(app_header_valid() ? "1\r\n" : "0\r\n");
-    usb_cdc_puts("GPREG0: 0x");       usb_cdc_put_hex32(LPC_RTC->GPREG[0]); usb_cdc_puts("\r\n");
-    usb_cdc_puts("GPREG1: 0x");       usb_cdc_put_hex32(LPC_RTC->GPREG[1]); usb_cdc_puts("\r\n");
+    usb_cdc_puts("GPREG0: 0x");       usb_cdc_put_hex32(s_entry_gpreg0); usb_cdc_puts("\r\n");
+    usb_cdc_puts("GPREG1: 0x");       usb_cdc_put_hex32(s_entry_gpreg1); usb_cdc_puts("\r\n");
     usb_cdc_puts("OK\r\n");
 }
 
@@ -179,7 +180,7 @@ static void cmd_flash_write(const char *args) {
 
 static void isp_uart_init(uint8_t ch) {
     LPC_USART_T *u = riser_uart(ch);
-    Chip_Clock_EnablePeriphClock(ch == 0 ? SYSCTL_CLOCK_UART0 : SYSCTL_CLOCK_UART1);
+    LPC_SYSCTL->PCONP |= (ch == 0 ? (1UL << 3) : (1UL << 4)); // Direct UART0/1 power enable
     LPC_SYSCTL->PCLKSEL[0] &= ~(3UL << (ch == 0 ? 6U : 8U)); // CCLK/4 = 24 MHz
     u->IER  = 0;
     u->LCR  = UART_LCR_WLEN8 | UART_LCR_SBS_1BIT | UART_LCR_DLAB_EN;
@@ -469,17 +470,17 @@ static void cmd_flash_verify(const char *args) {
     const char *crc_tok = next_tok(args);
     if (!parse_hex32(args, &len) || !parse_hex32(crc_tok, &want_crc) ||
         len < 0x100 || len > APP_MAX_SIZE) {
-        usb_cdc_puts("ERR:BAD_ARGS\r\n");
+        err_reply("ARGS");
         return;
     }
     uint32_t got = crc32_flash(APP_BASE, len);
     usb_cdc_puts("CRC32: 0x"); usb_cdc_put_hex32(got); usb_cdc_puts("\r\n");
     if (got != want_crc) {
-        usb_cdc_puts("ERR:CRC32_MISMATCH\r\n");
+        err_reply("CRC");
         return;
     }
     if (!app_header_valid()) {
-        usb_cdc_puts("ERR:BAD_APP_HEADER\r\n");
+        err_reply("HDR");
         return;
     }
     usb_cdc_puts("OK\r\n");
@@ -487,7 +488,7 @@ static void cmd_flash_verify(const char *args) {
 
 static void dispatch_cmd(const char *line) {
     if (strcmp(line, "*IDN?") == 0) {
-        usb_cdc_puts("EA-PS2342-06B,UPDATER,0.2.0,0xB000\r\n");
+        usb_cdc_puts("EA-PS2342-06B,UPDATER,0.2.1,0xB000\r\n");
     } else if (strcmp(line, "INFO?") == 0) {
         cmd_info();
     } else if (strcmp(line, "FLASH:ERASE") == 0) {
@@ -509,7 +510,7 @@ static void dispatch_cmd(const char *line) {
         cmd_riser_exit(line + 11);
     } else if (strcmp(line, "REBOOT") == 0) {
         if (!app_header_valid()) {
-            usb_cdc_puts("ERR:NO_VALID_APP\r\n");
+            err_reply("NOAPP");
             return;
         }
         usb_cdc_puts("OK\r\n");
@@ -520,14 +521,18 @@ static void dispatch_cmd(const char *line) {
         delay_ms(200);
         NVIC_SystemReset();
     } else {
-        usb_cdc_puts("ERR:UNKNOWN_CMD\r\n");
+        err_reply("CMD");
     }
 }
 
 int main(void) {
-    SystemCoreClockUpdate();
-    s_cclk_khz = SystemCoreClock / 1000U;
-    SysTick_Config(SystemCoreClock / 1000U);
+    // L6: latch entry GPREG for INFO? and clear magic immediately so any reset exits updater cleanly
+    s_entry_gpreg0    = LPC_RTC->GPREG[0];
+    s_entry_gpreg1    = LPC_RTC->GPREG[1];
+    LPC_RTC->GPREG[0] = BOOT_MAGIC_NONE;
+    LPC_RTC->GPREG[1] = 0;
+
+    SysTick_Config(UPD_CCLK_HZ / 1000U);
 
     // Safe hardware state: HC244#2 enables low, both risers held in RESET=0
     LPC_GPIO[0].DIR = PORT0_DIR_MASK;
@@ -538,7 +543,6 @@ int main(void) {
     riser_isp(1, true);  riser_reset(1, false);
     led_tracking(true);
 
-    StopWatch_Init();
     usb_cdc_init();
 
     uint32_t last_blink = 0;

@@ -86,11 +86,12 @@ target_link_libraries(updater.elf PRIVATE
     lpc175x_hal
     "${LPC17_DIR}/libs/libusbd_175x_6x_lib.a"
 )
-target_compile_options(updater.elf PRIVATE -Os -fno-inline-small-functions)
+target_compile_options(updater.elf PRIVATE -Os -flto -fno-inline-small-functions)
 target_link_options(updater.elf PRIVATE
     -mcpu=cortex-m3
     -mthumb
     -Os
+    -flto
     -Wl,--gc-sections
     --specs=nano.specs
     --specs=nosys.specs

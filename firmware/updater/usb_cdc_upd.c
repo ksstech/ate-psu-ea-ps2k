@@ -185,21 +185,14 @@ void usb_cdc_puts(const char *s) {
     usb_cdc_write((const uint8_t *)s, (uint32_t)strlen(s));
 }
 
-static const char HEX[] = "0123456789ABCDEF";
-
-void usb_cdc_put_hex8(uint8_t v) {
-    uint8_t b[2] = { (uint8_t)HEX[v >> 4], (uint8_t)HEX[v & 0xF] };
-    usb_cdc_write(b, 2);
-}
-
-void usb_cdc_put_hex16(uint16_t v) {
-    usb_cdc_put_hex8((uint8_t)(v >> 8));
-    usb_cdc_put_hex8((uint8_t)(v & 0xFF));
-}
-
 void usb_cdc_put_hex32(uint32_t v) {
-    usb_cdc_put_hex16((uint16_t)(v >> 16));
-    usb_cdc_put_hex16((uint16_t)(v & 0xFFFF));
+    uint8_t b[8];
+    for (int i = 7; i >= 0; i--) {
+        uint8_t n = (uint8_t)(v & 0xFU);
+        b[i] = (uint8_t)((n < 10U) ? ('0' + n) : ('A' + n - 10U));
+        v >>= 4;
+    }
+    usb_cdc_write(b, 8);
 }
 
 void usb_cdc_put_u32(uint32_t v) {

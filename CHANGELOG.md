@@ -3,6 +3,15 @@
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.  
 **Version schemes (`G3`):** Entries in this file use repository milestone numbers (`0.0.x`), while on-device firmware versions (`SYST:FW:VER?`) follow independent component versions: Front `LPC1752` (`0.5.x`), Riser `LPC1315` (`v5.0x`), and Resident Updater (`0.2.x`).
 
+## 0.0.29 - 2026-12-14 (Updater 0.2.1 Tier A Size Optimization + L3/L6 — Source Built & Verified, 1,120 B Free)
+
+- **`Updater 0.2.1` (`firmware/updater/main.c`, `usb_cdc_upd.c`, `startup_updater.c`, `firmware/CMakeLists.txt`):**
+  - Freed **`804 B`** (`11,972 B` → **`11,168 / 12,288 B`**, **`1,120 B` free**, 3.5× headroom; RAM `.data=76 B`, `.bss=1,924 B`, `10,288 B` stack headroom; zero compiler warnings) via Tier A cleanup:
+    - Removed unused `StopWatch_Init()` (`-120 B`), replaced `SystemCoreClockUpdate()` with fixed `96 MHz` (`UPD_CCLK_HZ`) and direct `PCONP` UART0/1 clock enable (`-418 B`), unified all error replies through `err_reply()`.
+    - Compacted `usb_cdc_put_hex32()` to a single 8-nibble loop, trimmed `startup_updater.c` vector table to `USB_IRQn` (IRQ 24, `-40 B`), and enabled `-flto` on `updater.elf`.
+  - Added **`L6`** (`GPREG0`/`GPREG1` latched for `INFO?` and cleared immediately on updater entry), inherited **`L3`** (`sysinit.c` Flash wait-state order), and bumped version string to **`0.2.1`** (`N10`).
+  - Rebuilt `updater_installer.bin` (`13,672 / 36,864 B`, `23,192 B` free). *(Source verified only; bench unit remains on resident `0.2.0` until next updater flash.)*
+
 ## 0.0.28 - 2026-12-14 (Public Release Preparation: Clean-Room Headers, LPCOpen Vendoring, AGPLv3 Dual License, Privacy Scrub & Launch Kit)
 
 - **Clean-Room Decoupling & NXP LPCOpen Vendoring (`P2.2`, `P2.4.1`):**
