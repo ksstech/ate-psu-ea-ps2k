@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comprehensive live HIL verification suite for Front 0.5.1 + OpenRiser v5.05 + Updater 0.2.0.
+"""Comprehensive live HIL verification suite for Front 0.5.x (>= 0.5.1) + OpenRiser v5.05+ + Updater 0.2.0.
 
 Assumes OUT1 is connected to Keysight 34465A V/Ohm (high-Z) and OUT2 is open.
 Tests:
@@ -13,6 +13,7 @@ Tests:
   6. Keysight 34465A accuracy spot-check on OUT1 (1, 10, 20, 42 V) + all 8/8 USER + QUAD cal
 """
 
+import argparse
 import re
 import sys
 import time
@@ -26,8 +27,14 @@ CAL_PIN = "2342"
 
 
 def main() -> int:
-    dmm = bench_hw.Keysight34465A()
-    print(f"DMM: {dmm.idn()}")
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--no-dmm", action="store_true", help="Skip Keysight 34465A DMM spot-check")
+    args = ap.parse_args()
+
+    dmm = None
+    if not args.no_dmm:
+        dmm = bench_hw.Keysight34465A()
+        print(f"DMM: {dmm.idn()}")
     com, ser, p = hil_test.open_psu()
 
     try:
@@ -51,6 +58,11 @@ def main() -> int:
         for ln in states[:2]:
             print("  STAT:", ln)
             assert "ocp_ma=1300" not in ln and "rxerr=0" in ln
+        # Record active QUAD calibration values at start so post-cold-boot check is cal-agnostic
+        init_quad = {}
+        for ch in (1, 2):
+            p.write(f"INST:NSEL {ch}")
+            init_quad[ch] = p.query("CAL:QUAD?")
         p.write("*RST")
         time.sleep(0.25)
 
@@ -89,8 +101,8 @@ def main() -> int:
         p.write("INST:NSEL 1;CURR 0.500;VOLT 5.000;INST:NSEL 2;CURR 0.500;VOLT 5.000;OUTP:ALL ON")
         time.sleep(0.7)
         oa_on = p.query("OUTP:ALL?")
-        v1_dmm = dmm.meas_vdc(10.0, 1.0)
         p.write("INST:NSEL 1")
+        v1_dmm = dmm.meas_vdc(10.0, 1.0) if dmm is not None else float(p.query("MEAS:VOLT?"))
         t1 = int(p.query("MEAS:TEMP?"))
         p.write("INST:NSEL 2")
         t2 = int(p.query("MEAS:TEMP?"))
@@ -168,28 +180,31 @@ def main() -> int:
         # Restore clean default settings into Sector 15 (*RST;*SAV) while preserving all 8/8 USER + QUAD cal
         p.write("*RST;*SAV")
         time.sleep(0.25)
-        for ch, exp_q in ((1, "19,-29"), (2, "19,-8")):
+        for ch in (1, 2):
             p.write(f"INST:NSEL {ch}")
             for slot in ("VSET", "ISET", "VACT", "IACT"):
                 assert p.query(f"CAL:COEF? {slot}").endswith(",USER")
-            assert p.query("CAL:QUAD?") == exp_q
+            assert p.query("CAL:QUAD?") == init_quad[ch]
 
         # 6. Keysight 34465A Accuracy Spot-Check on OUT1
-        print("\n=== [6] Keysight 34465A Accuracy Spot-Check (OUT1) ===")
-        p.write("INST:NSEL 1;CURR 0.500;VOLT 0;OUTP ON")
-        for vs in (1.0, 10.0, 20.0, 42.0):
-            p.write(f"VOLT {vs:.3f}")
-            time.sleep(0.95)
-            vd = dmm.meas_vdc(10.0 if vs <= 9.5 else 100.0, 2.0)
-            vp = float(p.query("MEAS:VOLT?"))
-            se = (vd - vs) * 1e3
-            me = (vp - vd) * 1e3
-            print(f"  {vs:5.1f}V | DMM={vd:10.6f}V | PSU={vp:6.3f}V | SetErr={se:+6.2f}mV | MeasErr={me:+6.2f}mV")
-            assert abs(se) < 12.0 and abs(me) < 25.0
+        if dmm is not None:
+            print("\n=== [6] Keysight 34465A Accuracy Spot-Check (OUT1) ===")
+            p.write("INST:NSEL 1;CURR 0.500;VOLT 0;OUTP ON")
+            for vs in (1.0, 10.0, 20.0, 42.0):
+                p.write(f"VOLT {vs:.3f}")
+                time.sleep(0.95)
+                vd = dmm.meas_vdc(10.0 if vs <= 9.5 else 100.0, 2.0)
+                vp = float(p.query("MEAS:VOLT?"))
+                se = (vd - vs) * 1e3
+                me = (vp - vd) * 1e3
+                print(f"  {vs:5.1f}V | DMM={vd:10.6f}V | PSU={vp:6.3f}V | SetErr={se:+6.2f}mV | MeasErr={me:+6.2f}mV")
+                assert abs(se) < 12.0 and abs(me) < 25.0
+        else:
+            print("\n=== [6] Skipping DMM Spot-Check (--no-dmm) ===")
         p.write("*RST")
         time.sleep(0.2)
         p.check_no_err("final")
-        print("\n=== RELEASE 0.5.1 / OPENRISER v5.05 VERIFICATION: 100% PASS ===")
+        print(f"\n=== RELEASE {fwv} VERIFICATION: 100% PASS ===")
         return 0
     finally:
         try:

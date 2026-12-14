@@ -20,7 +20,7 @@ Custom open-source bare-metal firmware, reverse-engineering documentation, and a
 | Path | Description |
 |---|---|
 | `firmware/app/` | Bare-metal `LPC1752` front-panel application (`0.5.5`, native SCPI-style subset, HMI, Sector 15 NVM). |
-| `firmware/dumper/` | Shared `LPC1752` front-MCU HAL & startup files (`sysinit.c`, `board.c`, USB descriptors/stack glue) shared by `firmware/app/` and `firmware/updater/`, plus the original Stage 1 flash dumper. |
+| `firmware/dumper/` | Stage 1 flash dumper (`dumper.elf`) plus shared front-MCU files: `sysinit.c` is compiled into `ps2342_open.elf`, `updater.elf`, and `updater_installer.elf`; `updater_installer.elf` also compiles `startup_lpc1752.c` and `lcd_status.c`; all three include headers from `dumper/` (`board_pins.h`, `usb_cdc.h`). |
 | `firmware/riser/` | Bare-metal `LPC1315` riser firmware (`OpenRiser v5.08`, Flash-linked with hard-pinned `NO CRP`). |
 | `firmware/updater/` & `firmware/updater_installer/` | Combined resident `0xB000` Front + Riser Mini-Updater (`0.2.0`) and hands-free installer. |
 | `tools/` | Hands-free page-0-last flashers (`flash_front.py`, `flash_riser.py`), `NO CRP` image auditor (`patch_lpc1315_flash.py`), Keysight `34465A` calibration (`cal_voltage_dmm.py`, `cal_current_dmm.py`), and HIL/scope suites (`hil_test.py`, `test_inc1_safety.py`, `test_inc2_ate.py`, `test_inc3_scope.py`, `test_riser_r3.py`, `test_release_051.py`, `test_front_panel.py`). |
