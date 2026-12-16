@@ -34,11 +34,12 @@ jobs:
             ninja-build \
             python3
           arm-none-eabi-gcc --version
+          ninja --version
 
       - name: Configure & build Front LPC1752 firmware targets
         run: |
           cmake -S firmware -B build/dumper -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=firmware/cmake/arm-none-eabi.cmake
+            -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
           cmake --build build/dumper --target \
             ps2342_open.elf \
             updater_installer.elf \
@@ -47,7 +48,7 @@ jobs:
       - name: Configure & build Riser LPC1315 Flash firmware (NO CRP enforced)
         run: |
           cmake -S firmware/riser -B build/riser -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE=firmware/cmake/arm-none-eabi.cmake
+            -DCMAKE_TOOLCHAIN_FILE=../cmake/arm-none-eabi.cmake
           cmake --build build/riser --target riser_open_flash.elf
 
       - name: Syntax-check Python host tools

@@ -60,11 +60,11 @@ Nominal voltage, current, and power ratings are read directly from the unit's un
 Requires `arm-none-eabi-gcc`, `cmake`, `ninja`, and `python3`:
 ```bash
 # Front LPC1752 app (ps2342_open.bin) & resident updater
-cmake -S firmware -B build/dumper -G Ninja -DCMAKE_TOOLCHAIN_FILE=firmware/cmake/arm-none-eabi.cmake
+cmake -S firmware -B build/dumper -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/arm-none-eabi.cmake
 cmake --build build/dumper --target ps2342_open.elf
 
 # Riser LPC1315 permanent Flash image (riser_open_flash.bin, hard-pinned NO CRP)
-cmake -S firmware/riser -B build/riser -G Ninja -DCMAKE_TOOLCHAIN_FILE=firmware/cmake/arm-none-eabi.cmake
+cmake -S firmware/riser -B build/riser -G Ninja -DCMAKE_TOOLCHAIN_FILE=../cmake/arm-none-eabi.cmake
 cmake --build build/riser --target riser_open_flash.elf
 ```
 
