@@ -1,0 +1,38 @@
+# EEVblog Forum — Test Equipment Showcase Thread (SMF BBCode)
+# Section: Test Equipment
+# Attachments (upload in this order):
+#   1. docs/figures/cal_accuracy_comparison.png
+#   2. docs/figures/scope_h2_pwm12_turnon.png
+#   3. docs/figures/scope_m7_slew_5msdiv.png
+#
+# Title:
+# EA Elektro-Automatik PS 2000B Triple (PS 2342-06B) — Native SCPI-99 Open Firmware (13-bit PWM, 4 mV accuracy, 100% reversible)
+
+Hi all,
+
+I've just open-sourced a complete bare-metal firmware replacement for the [b]EA Elektro-Automatik PS 2000 B Triple[/b] series (developed and bench-verified on an [b]EA-PS 2342-06B[/b], 0–42 V / 6 A / 100 W × 2):
+
+[b]GitHub:[/b] [url=https://github.com/ksstech/ate-psu-ea-ps2k]https://github.com/ksstech/ate-psu-ea-ps2k[/url]
+
+[b]Why I built it[/b]
+The EA-PS 2000B hardware is rock-solid, but the stock [tt]V3.02[/tt] / [tt]V4.06[/tt] firmware has a few well-known limitations for ATE and precision bench work:
+[list]
+[li]Proprietary EA binary serial protocol (no native SCPI-99 — requires middleware)[/li]
+[li][b]10-bit PWM DAC[/b] on the isolated [tt]LPC1315[/tt] risers ([b]46.5 mV[/b] staircase steps on a 42 V unit — cannot resolve 10 mV steps!)[/li]
+[li]Mid-scale voltage bow (±55 mV set / ±87 mV readback on my unit) and low-current zero-clamping on CH2[/li]
+[li]Skipping/erratic rotary encoders and ~4 s boot time (because stock front firmware uploads riser code to RAM on every cold boot)[/li]
+[/list]
+
+[b]What's in v0.5.6 + OpenRiser v5.08[/b]
+[list]
+[li][b]Native SCPI-99 over USB CDC[/b] ([tt]115200 8N1[/tt], semicolon chaining, [tt]SYST:ERR?[/tt] FIFO, ACK-aware [tt]*OPC?[/tt]/[tt]*WAI[/tt], 13-field [tt]MEAS:STAT:BOTH?[/tt], [tt]OUTP:ALL[/tt], [tt]SYST:FW:VER?[/tt]) — eliminates PC/RPi protocol translation gateways completely.[/li]
+[li][b]13-bit PWM (8.79 kHz, 5.9 mV LSB)[/b] on both isolated [tt]LPC1315[/tt] risers (runtime switchable 10/12/13/14-bit while OFF) + [b]symmetric quadratic voltage calibration ([tt]CAL:QUAD[/tt])[/b]: verified against a Keysight [tt]34465A[/tt] 6.5-digit DMM at [b]4.04 mV max setpoint error (0.0096% FS)[/b] across 0.5–42 V (2–42 V within ±2.13 mV), and [b]2.34 / 2.85 mA[/b] max current set error (20 mA–5 A).[/li]
+[li][b]Permanent [tt]LPC1315[/tt] Flash boot (< 360 ms cold boot)[/b] with 4-layer [tt]NO CRP[/tt] ([tt]0x02FC = 0xFFFFFFFF[/tt]) protection so the risers can never be locked.[/li]
+[li][b]New hardware features:[/b] Zeroed-reference programmable slew-rate soft-start ([tt]VOLT:SLEW[/tt]), critically damped constant-power foldback ([tt]POW:LIM[/tt]), pre-median 32×-oversampled [tt]V_min[/tt]/[tt]I_peak[/tt] transient latch ([tt]MEAS:PEAK?[/tt]), crisp Gray-code rotary encoders, and 20 mV OFF-only zero suppression.[/li]
+[li][b]Full safety & watchdogs:[/b] All stock OVP/OCP/OPP/OTP and thermal-fan PWM curves preserved, plus 4 s front WWDT, 250 ms riser WWDT, 1.5 s latched comm-loss protection, NTC open/short plausibility fault, and coupled tracking shutdown.[/li]
+[li][b]100% Reversible:[/b] Factory [tt]PS2000T[/tt] USB MSC bootloader ([tt]0x0000..0x1FFF[/tt]), factory [tt]FLASH_CAL[/tt], and both risers' internal factory EEPROM are never erased or modified. Includes a Stage 1 backup dumper and a hands-free resident [tt]0xB000[/tt] USB CDC updater (1.27 s flash time on Linux) plus 1-step stock rollback.[/li]
+[/list]
+
+Attached below are the Keysight 34465A before/after accuracy plot and Rigol MHO98 oscilloscope captures showing clean monotonic PWM turn-on and 5 V/s slew soft-start.
+
+Nominal ratings are read directly from each unit's untouched factory [tt]FLASH_CAL[/tt] and riser EEPROM, so sibling PS 2000B Triple models (PS 2342-10B, PS 2384-05B, PS 2384-20B) are architecture-compatible. If anyone tests on another variant (always dump your stock Flash first!), I'd love to hear how it behaves!

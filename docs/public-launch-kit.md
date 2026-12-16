@@ -9,13 +9,21 @@ Ready-to-use metadata, release notes, and community posts for publishing `ate-ps
 - **About Description:**
   > Native SCPI-99 open-source firmware for EA Elektro-Automatik PS 2000 B Triple power supplies (PS 2342-06B / 2342-10B / 2384-05B) — 13-bit PWM, 4 mV DMM accuracy, quadratic calibration, hands-free USB updater, 100% reversible.
 
-- **GitHub Topics (add all):**
-  `ea-ps2000b`, `elektro-automatik`, `ps2342-06b`, `ps2342`, `ps2000b`, `scpi`, `scpi-99`, `power-supply`, `lab-power-supply`, `open-firmware`, `lpc1752`, `lpc1315`, `bare-metal`, `ate`, `eez-studio`, `calibration`, `reverse-engineering`
+- **GitHub Topics (all 20 — applied automatically by `tools/publish_github.py`):**
+  `ea-ps2000b`, `elektro-automatik`, `ps2342-06b`, `ps2342`, `ps2000b`, `scpi`, `scpi-99`, `power-supply`, `lab-power-supply`, `open-firmware`, `lpc1752`, `lpc1315`, `bare-metal`, `ate`, `eez-studio`, `calibration`, `reverse-engineering`, `arm-cortex-m3`, `test-equipment`, `embedded`
+
+- **GitHub Social Preview (`1280×640`):** `docs/figures/social_preview.png` (upload in *Settings → General → Social preview*).
+- **Automated Release Pipeline:** `.github/workflows/build-release.yml` compiles all firmware targets on Ubuntu ARM GCC, runs `verify_bin.py` and the `NO CRP` (`0x02FC == 0xFFFFFFFF`) audit, generates `SHA256SUMS.txt`, and publishes the GitHub Release on any `v*` tag push.
+- **Automation & Platform-Tailored Drafts:**
+  - `tools/publish_github.py` (`--dry-run` / `--apply`, `--make-public`, `--check-release v0.5.6`, `--metrics`)
+  - `tools/audit_outreach_targets.py` (read-only `gh api` scan of third-party EA-PS 2000B repos)
+  - `docs/outreach/eevblog_showcase.bbcode`, `docs/outreach/eez_envox_forum.md`, `docs/outreach/hackaday.md`, `docs/outreach/reddit_and_hn.md`
 
 - **GitHub Release (`v0.5.6`) Assets:**
   - `ps2342_open.bin` (`Front 0.5.6`, `32,900 B`, `CRC32=0x239B52B7`)
   - `riser_open_flash.bin` (`OpenRiser v5.08`, `6,656 B`, `NO CRP`, `CRC32=0x3AD7CD6A`)
-  - `updater_installer.bin` (`0xB000` Resident Updater `0.2.0` installer)
+  - `updater_installer.bin` (`0xB000` Resident Updater installer)
+  - `dumper.bin` (Stage 1 read-only stock backup dumper)
   - `SHA256SUMS.txt`
 
 ---
