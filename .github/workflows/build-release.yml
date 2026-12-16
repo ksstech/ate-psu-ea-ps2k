@@ -1,0 +1,174 @@
+name: Build & Release Firmware
+
+on:
+  push:
+    branches:
+      - master
+      - "release/*"
+    tags:
+      - "v*"
+  pull_request:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build & Verify ARM Cortex-M3 Firmware
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install ARM GNU Toolchain, CMake, Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi \
+            binutils-arm-none-eabi \
+            libnewlib-arm-none-eabi \
+            cmake \
+            ninja-build \
+            python3
+          arm-none-eabi-gcc --version
+
+      - name: Configure & build Front LPC1752 firmware targets
+        run: |
+          cmake -S firmware -B build/dumper -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=firmware/cmake/arm-none-eabi.cmake
+          cmake --build build/dumper --target \
+            ps2342_open.elf \
+            updater_installer.elf \
+            dumper.elf
+
+      - name: Configure & build Riser LPC1315 Flash firmware (NO CRP enforced)
+        run: |
+          cmake -S firmware/riser -B build/riser -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE=firmware/cmake/arm-none-eabi.cmake
+          cmake --build build/riser --target riser_open_flash.elf
+
+      - name: Syntax-check Python host tools
+        run: python3 -m py_compile tools/*.py
+
+      - name: Package release binaries, audit CRP & generate SHA256SUMS.txt
+        run: |
+          mkdir -p dist
+          cp build/dumper/ps2342_open.bin dist/
+          cp build/dumper/updater_installer.bin dist/
+          cp build/dumper/dumper.bin dist/
+          cp build/riser/riser_open_flash.bin dist/
+
+          python3 - <<'PY'
+          import hashlib, pathlib, struct, zlib
+
+          dist = pathlib.Path("dist")
+          files = [
+              "ps2342_open.bin",
+              "riser_open_flash.bin",
+              "updater_installer.bin",
+              "dumper.bin",
+          ]
+
+          # Double-check LPC1315 riser NO CRP word at 0x02FC == 0xFFFFFFFF
+          riser = (dist / "riser_open_flash.bin").read_bytes()
+          crp = struct.unpack_from("<I", riser, 0x02FC)[0]
+          assert crp == 0xFFFFFFFF, f"FATAL: riser CRP word 0x02FC = 0x{crp:08X} != 0xFFFFFFFF"
+
+          lines = []
+          summary = [
+              "### Built Firmware Artifacts",
+              "",
+              "| File | Size (B) | CRC32 | SHA-256 |",
+              "|---|---:|---|---|",
+          ]
+          for name in files:
+              data = (dist / name).read_bytes()
+              sha = hashlib.sha256(data).hexdigest()
+              crc = zlib.crc32(data) & 0xFFFFFFFF
+              lines.append(f"{sha}  {name}")
+              summary.append(f"| `{name}` | `{len(data):,}` | `0x{crc:08X}` | `{sha[:16]}...` |")
+
+          (dist / "SHA256SUMS.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          (dist / "SUMMARY.md").write_text("\n".join(summary) + "\n", encoding="utf-8")
+          print("\n".join(summary))
+          PY
+
+          cat dist/SUMMARY.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload built firmware artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-binaries
+          path: |
+            dist/ps2342_open.bin
+            dist/riser_open_flash.bin
+            dist/updater_installer.bin
+            dist/dumper.bin
+            dist/SHA256SUMS.txt
+            dist/SUMMARY.md
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built firmware artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: firmware-binaries
+          path: dist
+
+      - name: Generate release notes & publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cat > release_notes.md <<EOF
+          ## EA-PS 2000 B Triple Native SCPI-99 Open Firmware — \`${TAG}\`
+
+          Open-source bare-metal firmware for the **EA Elektro-Automatik PS 2000 B Triple** laboratory DC power supply series (\`LPC1752\` front MCU + dual isolated \`LPC1315\` riser MCUs).
+
+          - **100% Reversible to Stock:** Factory \`PS2000T\` bootloader (\`0x0000..0x1FFF\`), factory \`FLASH_CAL\`, and both risers' internal EEPROM are never erased or modified.
+          - **4-Layer \`NO CRP\` Guard:** \`riser_open_flash.bin\` is CI-verified with \`0x02FC == 0xFFFFFFFF\`.
+          - **Important:** Always back up your stock front Flash and both risers first using \`dumper.bin\` + \`tools/dump_all.py\`.
+
+          $(cat dist/SUMMARY.md)
+
+          ### Quick Flash (after installing \`updater_installer.bin\` once via \`PS2000T\`)
+          \`\`\`bash
+          python3 tools/flash_front.py ps2342_open.bin
+          python3 tools/flash_riser.py --ch 1 --no-reboot riser_open_flash.bin
+          python3 tools/flash_riser.py --ch 2 riser_open_flash.bin
+          \`\`\`
+
+          Full engineering details and verification history: [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/${TAG}/CHANGELOG.md) and [docs/stage3-bench-verification.md](https://github.com/${{ github.repository }}/blob/${TAG}/docs/stage3-bench-verification.md).
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/ps2342_open.bin \
+              dist/riser_open_flash.bin \
+              dist/updater_installer.bin \
+              dist/dumper.bin \
+              dist/SHA256SUMS.txt \
+              --clobber
+            gh release edit "$TAG" --notes-file release_notes.md
+          else
+            gh release create "$TAG" \
+              dist/ps2342_open.bin \
+              dist/riser_open_flash.bin \
+              dist/updater_installer.bin \
+              dist/dumper.bin \
+              dist/SHA256SUMS.txt \
+              --title "OpenFW ${TAG} — EA-PS 2000B Triple Native SCPI-99" \
+              --notes-file release_notes.md
+          fi

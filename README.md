@@ -1,5 +1,10 @@
 # ate-psu-ea-ps2k — Native SCPI-99 Open-Source Firmware for EA Elektro-Automatik PS 2000 B Triple
 
+[![Build & Release Firmware](https://github.com/ksstech/ate-psu-ea-ps2k/actions/workflows/build-release.yml/badge.svg)](https://github.com/ksstech/ate-psu-ea-ps2k/actions/workflows/build-release.yml)
+[![Latest Release](https://img.shields.io/github/v/release/ksstech/ate-psu-ea-ps2k?sort=semver)](https://github.com/ksstech/ate-psu-ea-ps2k/releases)
+[![License: AGPLv3 / Commercial](https://img.shields.io/badge/license-AGPLv3%20%2F%20Commercial-blue.svg)](LICENSE)
+[![Target: EA-PS 2000 B Triple](https://img.shields.io/badge/hardware-EA--PS%202000%20B%20Triple-0ea5e9.svg)](#supported-hardware-models)
+
 Custom bare-metal open-source firmware, hardware reverse-engineering documentation, and automated DMM calibration / HIL verification tools for the **EA Elektro-Automatik PS 2000 B Triple** laboratory DC power supply series (`LPC1752` front MCU + dual `LPC1315` isolated riser MCUs).
 
 Verified end-to-end on bench unit **EA-PS 2342-06B** (`0–42 V / 6 A / 100 W × 2`, Article `39200120`, stock `V3.02` + `V4.06`). **100% reversible to stock firmware at any time** — factory bootloader (`PS2000T`), factory `FLASH_CAL`, and both risers' internal factory EEPROM are never erased or modified.
@@ -37,9 +42,12 @@ Nominal voltage, current, and power ratings are read directly from the unit's un
 | Model | Ratings | Status |
 |---|---|---|
 | **EA-PS 2342-06B** | `0–42 V / 0–6 A / 100 W × 2` + `5 V` aux | **Live bench-verified & ATE signed off** |
-| EA-PS 2342-10B / 2384-05B / 2384-20B | Same `PS2000B Triple` (`LPC1752` + 2× `LPC1315`) platform | Architecture-compatible *(untested on hardware — back up stock flash first)* |
+| EA-PS 2342-10B / 2384-05B / 2384-20B | Same `PS2000B Triple` (`LPC1752` + 2× `LPC1315`) platform | Architecture-compatible *(untested on hardware — back up stock flash first & [submit a compatibility report](https://github.com/ksstech/ate-psu-ea-ps2k/issues/new?template=compatibility-report.md))* |
 
-### Oscilloscope Verification (Rigol `MHO98` on `OUT1`)
+### DMM Accuracy & Oscilloscope Verification (`Keysight 34465A` + `Rigol MHO98` on `OUT1`)
+
+![Stock V4.06 vs OpenFW 0.5.6 Bench Accuracy](docs/figures/cal_accuracy_comparison.png)
+
 | PWM `13→12` Reconfig While OFF → `OUTP ON @ 5.0 V` (`20 ms/div`) | Slew Soft-Start `10 V @ 5 V/s` (`5 ms/div`) |
 |---|---|
 | ![H2 clean turn-on](docs/figures/scope_h2_pwm12_turnon.png) | ![M7 slew soft-start](docs/figures/scope_m7_slew_5msdiv.png) |
@@ -52,11 +60,11 @@ Nominal voltage, current, and power ratings are read directly from the unit's un
 Requires `arm-none-eabi-gcc`, `cmake`, `ninja`, and `python3`:
 ```bash
 # Front LPC1752 app (ps2342_open.bin) & resident updater
-cmake -S firmware -B build/dumper -G Ninja -DCMAKE_TOOLCHAIN_FILE=firmware/arm-none-eabi.cmake
+cmake -S firmware -B build/dumper -G Ninja -DCMAKE_TOOLCHAIN_FILE=firmware/cmake/arm-none-eabi.cmake
 cmake --build build/dumper --target ps2342_open.elf
 
 # Riser LPC1315 permanent Flash image (riser_open_flash.bin, hard-pinned NO CRP)
-cmake -S firmware/riser -B build/riser -G Ninja -DCMAKE_TOOLCHAIN_FILE=firmware/arm-none-eabi.cmake
+cmake -S firmware/riser -B build/riser -G Ninja -DCMAKE_TOOLCHAIN_FILE=firmware/cmake/arm-none-eabi.cmake
 cmake --build build/riser --target riser_open_flash.elf
 ```
 
