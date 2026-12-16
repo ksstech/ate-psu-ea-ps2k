@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(ate_psu_ea_ps2k C ASM)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
 set(LPC17_DIR "${CMAKE_SOURCE_DIR}/../third_party/lpcopen/lpc_chip_175x_6x")
 
@@ -65,7 +66,7 @@ target_link_options(dumper.elf PRIVATE
 add_custom_command(TARGET dumper.elf POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:dumper.elf> ${CMAKE_BINARY_DIR}/dumper.bin
     COMMAND ${CMAKE_SIZE} $<TARGET_FILE:dumper.elf>
-    COMMAND python "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/dumper.bin"
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/dumper.bin"
     COMMENT "Generating and verifying dumper.bin for PS2000T"
 )
 
@@ -98,7 +99,6 @@ target_link_options(updater.elf PRIVATE
     -T "${CMAKE_SOURCE_DIR}/ld/lpc1752_updater.ld"
     -Wl,-Map=${CMAKE_BINARY_DIR}/updater.map
 )
-find_package(Python3 COMPONENTS Interpreter REQUIRED)
 add_custom_command(
     OUTPUT ${CMAKE_BINARY_DIR}/updater.bin
     DEPENDS updater.elf
@@ -180,6 +180,6 @@ target_link_options(ps2342_open.elf PRIVATE
 add_custom_command(TARGET ps2342_open.elf POST_BUILD
     COMMAND ${CMAKE_OBJCOPY} -O binary $<TARGET_FILE:ps2342_open.elf> ${CMAKE_BINARY_DIR}/ps2342_open.bin
     COMMAND ${CMAKE_SIZE} $<TARGET_FILE:ps2342_open.elf>
-    COMMAND python "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/ps2342_open.bin"
+    COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/../tools/verify_bin.py" "${CMAKE_BINARY_DIR}/ps2342_open.bin"
     COMMENT "Generating and verifying ps2342_open.bin"
 )

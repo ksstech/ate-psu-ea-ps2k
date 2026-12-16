@@ -45,16 +45,18 @@ def enter_updater_if_needed(port: str | None) -> str:
     if not ports:
         raise RuntimeError("No EA USB CDC device found (VID_232E&PID_0018)")
     com, pnp = ports[0]
-    if "2818700657" in pnp and "MI_00" not in pnp.upper():
-        raise RuntimeError(
-            f"{com} is running stock V3.02 ({pnp}), which has no software updater jump. "
-            "Flash updater_installer.bin via PS2000T once, or enter UPDATER1."
-        )
-    # Probe *IDN? directly (works regardless of Windows IAD MI_00 PnP IDs)
+    # Probe *IDN? directly (works regardless of Windows IAD MI_00 PnP IDs or serial numbers)
     ser = dump_all.open_serial(com)
     try:
         c = dump_all.DumperClient(ser)
-        idn = c.send_single("*IDN?", timeout=2.0)
+        try:
+            idn = c.send_single("*IDN?", timeout=2.0)
+        except TimeoutError as exc:
+            raise RuntimeError(
+                f"{com} ({pnp}) did not answer SCPI *IDN? — it is likely running stock EA firmware "
+                "(binary protocol, no software updater jump). Flash updater_installer.bin via "
+                "PS2000T once, or enter UPDATER1."
+            ) from exc
         if "UPDATER" in idn:
             return com
         print(f"Running app on {com} ({idn}); requesting 0xB000 updater...")

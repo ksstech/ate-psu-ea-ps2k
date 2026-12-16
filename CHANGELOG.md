@@ -3,6 +3,21 @@
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.  
 **Version schemes (`G3`):** Entries in this file use repository milestone numbers (`0.0.x`), while on-device firmware versions (`SYST:FW:VER?`) follow independent component versions: Front `LPC1752` (`0.5.x`), Riser `LPC1315` (`v5.0x`), and Resident Updater (`0.2.x`).
 
+## 0.0.30 - 2026-12-16 (CI/Release Pipeline, Cross-Platform CMake Fixes, Exposure Assets & Outreach Automation)
+
+- **Cross-Platform Build & Tool Fixes:**
+  - Removed hardcoded `.exe` suffixes in `firmware/cmake/arm-none-eabi.cmake` (using `CMAKE_HOST_WIN32` detection) and replaced bare `COMMAND python` with `${Python3_EXECUTABLE}` in `firmware/CMakeLists.txt`.
+  - Fixed Quick Start toolchain path in `README.md` (`firmware/cmake/arm-none-eabi.cmake`).
+  - Generalized stock-firmware detection in `tools/flash_front.py` to probe `*IDN?` generically instead of matching a single unit serial number.
+- **Privacy Scrub:**
+  - Removed internal `PROMPT.md` and scrubbed remaining private LAN IPs and hostnames from `CHANGELOG.md`.
+- **CI/Release Workflow, Templates & Visuals:**
+  - Added `.github/workflows/build-release.yml` (Ubuntu ARM GCC build of `ps2342_open.bin`, `riser_open_flash.bin`, `updater_installer.bin`, and `dumper.bin`, `verify_bin.py` + `NO CRP` `0x02FC == 0xFFFFFFFF` audit, `py_compile`, `SHA256SUMS.txt`, and automated GitHub Release publishing on `v*` tags).
+  - Added `.github/ISSUE_TEMPLATE/` (`compatibility-report.md`, `bug-report.md`), README badges, verified Keysight `34465A` accuracy chart (`docs/figures/cal_accuracy_comparison.png`), and `1280×640` GitHub Social Preview banner (`docs/figures/social_preview.png`).
+- **Launch & Outreach Automation:**
+  - Added `tools/publish_github.py` (`--dry-run` / `--apply`, `--make-public`, 20 GitHub topics, `--check-release`, `--metrics`) and `tools/audit_outreach_targets.py` (read-only `gh api` audit of EA-PS 2000B driver repositories).
+  - Added platform-tailored outreach drafts under `docs/outreach/` (EEVblog BBCode, EEZ/Envox Forum, Hackaday.io + blog tip, Reddit & Show HN) and updated `docs/public-launch-kit.md`.
+
 ## 0.0.29 - 2026-12-14 (Updater 0.2.1 Tier A Size Optimization + L3/L6 — Source Built & Verified, 1,120 B Free)
 
 - **`Updater 0.2.1` (`firmware/updater/main.c`, `usb_cdc_upd.c`, `startup_updater.c`, `firmware/CMakeLists.txt`):**
@@ -23,7 +38,7 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
   - Added GNU AGPLv3 (`LICENSE`), `COMMERCIAL_LICENSE.md`, and `THIRD_PARTY_LICENSES.md` (`Copyright 2026 Andre M. Maree / KSS Technologies (Pty) Ltd.`).
 - **Privacy Scrub & Public Launch Kit (`P2.4.2`, `P2.4.3`, `P3.1`–`P3.3`):**
   - Removed temporary peer-review files (`to-antigravity.md`, `from-antigravity.md`); verified zero tracked files in `backups/`.
-  - Replaced local LAN IPs (`192.168.1.x`), hostnames (`vh-rp5.maree.us`), and personal Windows paths with environment variables (`BENCH_SHELLY_IP`, `BENCH_DMM_IP`, `BENCH_SCOPE_IP`) and placeholders across `tools/` and `docs/`.
+  - Replaced local LAN IPs, private hostnames, and personal Windows paths with environment variables (`BENCH_SHELLY_IP`, `BENCH_DMM_IP`, `BENCH_SCOPE_IP`) and placeholders across `tools/` and `docs/`.
   - Rewrote `README.md` for public discoverability (before/after table, embedded Rigol MHO98 scope figures, quick-start build/flash/rollback), added `docs/public-launch-kit.md` (GitHub SEO metadata + EEVblog & GitHub outreach drafts) and `TODO.md`.
 
 ## 0.0.27 - 2026-12-14 (Front 0.5.6: R7(a) 13-Field MEAS:STAT:BOTH?, NIT-1..NIT-3/NIT-5, Cross-Platform Linux Flasher & D16/D17 Docs)
@@ -32,7 +47,7 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
   - **`R7(a)` (`firmware/app/scpi.c`, `firmware/app/riser_link.c`):** Appended `,<comm_ok>,<reset_fault>,<comm_fault>` (fields 11–13) to each half of `MEAS:STAT:BOTH?` (backward-compatible with 10-field parsers; activates `xCheckCommOk()` in `ate-pdu-ext6ch` `0.1.0.5+`), and cleared `RSTAT_OUT_ON` when `comm_ok` drops to `false` (`> 500 ms` silence).
   - **`NIT-1` / `NIT-2` / `NIT-3` (`firmware/dumper/usb_cdc.h`, `firmware/app/usb_cdc_app.c`, `firmware/app/scpi.c`):** Added `usbrst=` and `rstbusy=` counters in `DIAG:STATE?`, exact overflow byte counting in `usb_cdc_commit_line()`, and `usb_cdc_discard_partial()` at end of `scpi_process_line()`.
   - **Linux RPi5 flashing (`tools/bench_hw.py`):** Added `/sys/class/tty/ttyACM*` discovery in `find_ea_ports()` so `tools/flash_front.py` and `tools/flash_riser.py` run natively on RPi5 Linux as well as Windows (`Front 0.5.6` flashed & verified on `vh-rp5` in **`1.27 s`**).
-  - **Live Verification (`192.168.1.6:5025` + `ate-pdu-ext6ch` `192.168.1.59`):** Confirmed 13-field `MEAS:STAT:BOTH?`, `DIAG:LINK:DROP 1200` → `comm_ok=0,on=0`, `SYS: usbrst=2 rstbusy=0`, and PDU `PSU:STAT? = UP` / `PSU:VER? = 0.5.6,5.08,5.08,0.2.0`.
+  - **Live Verification (`<rpi-host>:5025` + `ate-pdu-ext6ch` `<pdu-ip>`):** Confirmed 13-field `MEAS:STAT:BOTH?`, `DIAG:LINK:DROP 1200` → `comm_ok=0,on=0`, `SYS: usbrst=2 rstbusy=0`, and PDU `PSU:STAT? = UP` / `PSU:VER? = 0.5.6,5.08,5.08,0.2.0`.
 - **`D16 / D17` (`docs/scpi-middleware-vs-native-comparison.md`, `docs/stage3-bench-verification.md`, `README.md`):** Reconciled docs with `0.5.6` (13-field `MEAS:STAT:BOTH?`) and live RPi5 Option B2 (`ser2net` `tcp(nodelay=true),5025`, `timeout: 30`, `kickolduser: false` + VirtualHere).
 - **Files Updated:** `firmware/dumper/usb_cdc.h`, `firmware/app/usb_cdc_app.c`, `firmware/app/riser_link.c`, `firmware/app/scpi.c`, `tools/bench_hw.py`, `docs/scpi-middleware-vs-native-comparison.md`, `docs/stage3-bench-verification.md`, `README.md`, `CHANGELOG.md`.
 
@@ -114,7 +129,7 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
 - **`OpenRiser v5.07` (`firmware/riser/main.c`, `6,656 / 32,768` B, `26,112` B free, `CRP@0x2FC=0xFFFFFFFF`, `CRC32=0xE4D27FFF`):**
   - **M6 (True 180 Hz Pre-Median Peak Latch):** Exposed unfiltered 32× oversampled `raw16` from `adc_sample_oversampled16()` and routed calibrated `v_fast`/`i_fast` directly into the `V_min`/`I_peak` latch (`OBJ 0x23`), eliminating the `~44 ms` shift-3 IIR smearing on fast transients.
   - **M7 (Zeroed-Reference Slew Soft-Start):** Held `V_set` PWM at `0` while OFF whenever `v_slew_cps > 0` and added a 3-pass (`~16.5 ms`) `PIO0_17` enable holdoff on `OFF->ON` so the analog RC reference starts completely discharged.
-- **Rigol MHO98 Oscilloscope Verification (`192.168.1.54:5555` on OUT1, `tools/test_inc3_scope.py`):**
+- **Rigol MHO98 Oscilloscope Verification (`<scope-ip>:5555` on OUT1, `tools/test_inc3_scope.py`):**
   - **H2:** Captured `PWM 13->12` while OFF followed by `OUTP ON @ 5.0 V` (`20 ms/div`, `Vmin = -46.1 mV`, `Vmax = 4.7914 V`; `50 ms/div`, `Vmax = 5.2133 V`, zero spike, zero dropout; `backups/scope_h2_pwm12_turnon.png`).
   - **M7:** Captured `VOLT 10.0; VOLT:SLEW 5.0; OUTP ON` at `5 ms/div` (`10 MSa/s`, `1 Mpts`, `backups/scope_m7_slew_5msdiv.png`): ruler-linear `5 V/s` ramp from `0.225 V` residual (`Vmin = 164.8 mV`, `Vmax = 692.7 mV` across the 35 ms post-trigger window; settled `10.000 V`) with zero pre-charged step.
   - **M6:** Verified `80 ms` setpoint dip (`10 -> 3 -> 10 V`) captured by pre-median `MEAS:PEAK?` (`V_min = 8.530 V`).
@@ -332,9 +347,9 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
   - Implemented 16-slot × 256 B CRC-32 wear-leveled storage in blank Sector 15 (`0xF000..0xFFFF`) for user settings and Stage 3.4 per-channel calibration overlays while keeping `FLASH_CAL` (`0xE000`) strictly read-only.
 - **Automated Closed-Loop Bench HIL Suite (`tools/hil_test.py`) — 6/6 Checks Passed Live:**
   - Verified IEEE 488.2, 6 negative SCPI checks (`-100`/`-222`), channel select, semicolon chaining, and Tracking.
-  - Captured 6.5-digit Keysight `34465A` (`192.168.1.51:5025`) baseline on CH1 with stock `V4.06` riser (`0..42 V`): `Max |Set Err| = 55.47 mV` (`+55.5 mV` at `1 V` to `-32.0 mV` at `42 V`), `Max |Meas Err| = 87.47 mV` (`-87.5 mV` at `1 V` to `+71.0 mV` at `42 V`), and confirmed exact half-up LCD rounding.
+  - Captured 6.5-digit Keysight `34465A` (`<dmm-ip>:5025`) baseline on CH1 with stock `V4.06` riser (`0..42 V`): `Max |Set Err| = 55.47 mV` (`+55.5 mV` at `1 V` to `-32.0 mV` at `42 V`), `Max |Meas Err| = 87.47 mV` (`-87.5 mV` at `1 V` to `+71.0 mV` at `42 V`), and confirmed exact half-up LCD rounding.
   - Verified live `5.0 V` hardware OVP trip (`STAT:QUES:COND? = 0x010`, output cut off) and clean alarm clear.
-  - Verified Sector 15 NVM `*SAV 0` (`slot=0 seq=1 crc=0xA80D2083`) persistence across a full Shelly cold power-cycle (`192.168.1.61` `switch:3`) and `*RCL 0`.
+  - Verified Sector 15 NVM `*SAV 0` (`slot=0 seq=1 crc=0xA80D2083`) persistence across a full Shelly cold power-cycle (`<shelly-ip>` `switch:3`) and `*RCL 0`.
 - **Files Added / Updated:**
   - `firmware/app/nvm_store.{h,c}`, `firmware/app/scpi.{h,c}`, `firmware/app/main.c`, `firmware/CMakeLists.txt`
   - `tools/hil_test.py`
@@ -357,8 +372,8 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
 ## 0.0.7 - 2026-12-12 (Stage 3.0 resident 0xB000 updater, installer & bench automation tools)
 
 - **Bench Automation Hardware Verified Live:**
-  - Discovered and verified Shelly PowerStrip 4 Gen4 (`192.168.1.61`, `switch:3`, `S4PL-00416EU`, FW `2.2.0`): tested 4 s hardware `toggle_after` power-cycle confirming `COM8` (`USB\VID_232E&PID_0018\2818700657`) drops at `t=2 s` (`0.0 W`) and re-enumerates cleanly at `t=7.5 s` (`15.0 W`) with stock `V3.02 05.12.12`.
-  - Discovered and verified Keysight `34465A` 6.5-digit DMM (`192.168.1.51:5025`, S/N `MY64017316`) connected to PSU `OUT1` (`MEAS:VOLT:DC?` `+0.24 mV` with `OUT1` OFF, `+0,"No error"`).
+  - Discovered and verified Shelly PowerStrip 4 Gen4 (`<shelly-ip>`, `switch:3`, `S4PL-00416EU`, FW `2.2.0`): tested 4 s hardware `toggle_after` power-cycle confirming `COM8` (`USB\VID_232E&PID_0018\2818700657`) drops at `t=2 s` (`0.0 W`) and re-enumerates cleanly at `t=7.5 s` (`15.0 W`) with stock `V3.02 05.12.12`.
+  - Discovered and verified Keysight `34465A` 6.5-digit DMM (`<dmm-ip>:5025`, S/N `MY64017316`) connected to PSU `OUT1` (`MEAS:VOLT:DC?` `+0.24 mV` with `OUT1` OFF, `+0,"No error"`).
 - **Stage 3.0 Resident Mini-Updater (`firmware/updater/` -> `0xB000..0xDFFF`, Sectors 11..13):**
   - Built self-contained bare-metal USB-CDC IAP updater linked at `0xB000` (`9,764 / 12,288` B, `2,524` B free, zero compiler warnings, `UPD1` presence magic at `0xB01C`, verified via `arm-none-eabi-objdump` and `tools/verify_bin.py --updater`).
   - Enumerates as `PS2342-06B Updater` (`Serial: UPDATER1`), displays `UPdAtEr / rEAdY` on LCDs, blinks Tracking LED at `4 Hz`, holds both risers safely in `RESET=0`, and strictly restricts IAP erase/write to Sectors `2..10` (`0x2000..0xAFFF`) with per-256-byte-page CRC-16 + readback verify and full-image IEEE CRC-32 + header validation before `REBOOT`.
@@ -366,7 +381,7 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
 - **One-Time Installer (`firmware/updater_installer/` -> `updater_installer.bin`):**
   - Embeds `updater.bin` via `.incbin` (`12,264 / 36,864` B), verifies `LPC1752` Part ID (`0x25001121`), installs `updater.bin` into blank Sectors `11..13` (`0xB000..0xDFFF`), verifies byte-for-byte, and immediately jumps into `0xB000`.
 - **Host Bench & Flashing Tooling (`tools/`):**
-  - `tools/bench_hw.py`: zero-dependency library & CLI for Shelly PowerStrip 4 (`192.168.1.61` `switch:3`), Keysight `34465A` (`192.168.1.51:5025`), and EA USB CDC port/serial detection.
+  - `tools/bench_hw.py`: zero-dependency library & CLI for Shelly PowerStrip 4 (`<shelly-ip>` `switch:3`), Keysight `34465A` (`<dmm-ip>:5025`), and EA USB CDC port/serial detection.
   - `tools/flash_front.py`: hands-free front-MCU flasher supporting both soft `REBOOT` and optional `--power-cycle` via Shelly; validated offline with `--self-test`.
 - **Files Added / Updated:**
   - `firmware/common/updater_abi.h`, `firmware/ld/lpc1752_updater.ld`
@@ -466,7 +481,7 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
 ## 0.0.0 - 2026-12-12 (Repository bootstrap, EA-PS 2000 B firmware research & RE kickoff prompt)
 
 - **Origin / Motivation:**
-  - Bench testing of `ate-pdu-ext6ch` (`fw 0.1.0.1` on `192.168.1.59`) fed by `EA-PS 2342-06B` (Article `39200120`, S/N `2818700657`, FW `V3.02 05.12.12`) via `eez-ea-ps2k` bridge (`192.168.1.6:5025`, `v1.1.0`) showed EA CH2 reporting `0.0000 A` on a verified `22.4 mA` AC01 mote load (`Out2C`), `0.057 A` on a `73 mA` load (`-16 mA` offset), and `+102 mV` voltage error at `0 A` load, while CH1 read `-8.4 mA` low at `135.2 mA`.
+  - Bench testing of `ate-pdu-ext6ch` (`fw 0.1.0.1` on `<pdu-ip>`) fed by `EA-PS 2342-06B` (Article `39200120`, S/N `2818700657`, FW `V3.02 05.12.12`) via `eez-ea-ps2k` bridge (`<rpi-host>:5025`, `v1.1.0`) showed EA CH2 reporting `0.0000 A` on a verified `22.4 mA` AC01 mote load (`Out2C`), `0.057 A` on a `73 mA` load (`-16 mA` offset), and `+102 mV` voltage error at `0 A` load, while CH1 read `-8.4 mA` low at `135.2 mA`.
   - Audit of all local EA manuals (2012, 2018, 2019), binary programming guides (2014, 2016), object list, and public EA/Tektronix/EEVblog/GitHub sources confirmed no user-accessible recalibration mechanism exists in stock PS 2000 B firmware, no official updates remain publicly hosted for legacy blue-LCD hardware, and EA widened the `PS 2342-06B` current spec from `<= 0.2%` (`+/-12 mA`) to `<= 0.3%` (`+/-18 mA`) in 2019.
   - Identified `UnifiedEngineering/EA-PS2000B-open-firmware` as the primary open-source hardware/firmware reference (`LPC1752` front panel + `LPC1315` riser boards, `HT1621` SPI LCD, `PS2000T` USB MSC bootloader, NXP UART ISP RAM-boot for risers).
 - **Initial Files Created:**
