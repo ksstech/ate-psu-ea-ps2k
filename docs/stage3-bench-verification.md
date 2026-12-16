@@ -1,7 +1,7 @@
 # Stage 3 Implementation & Live Bench Verification Report
 
 **Target Unit:** EA Elektro-Automatik `PS 2342-06B` (Art. `39200120`, S/N `2818700657`, Dual `0–42 V / 6 A / 100 W`)  
-**Firmware Versions (`SYST:FW:VER?`):** `0.5.6,5.08,5.08,0.2.0` — Front `0.5.6` (`LPC1752`), CH1 & CH2 `OpenRiser v5.08` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.0` (`0xB000`, built from `98d1d69`)  
+**Firmware Versions (`SYST:FW:VER?`):** `0.5.6,5.08,5.08,0.2.1` — Front `0.5.6` (`LPC1752`), CH1 & CH2 `OpenRiser v5.08` (permanent `LPC1315` internal Flash), Resident Mini-Updater `0.2.1` (`0xB000`, `L3` + `L6` + `-flto`, live bench-verified)  
 **Bench Instruments Used:** Keysight `34465A` 6.5-digit DMM (`<dmm-ip>:5025`, S/N `MY64017316`), Rigol `MHO98` oscilloscope (`<scope-ip>:5555`, S/N `MHO9A27AM00026`), and Shelly PowerStrip 4 Gen4 (`<rpi-host>1`, `switch:3`, FW `2.2.0`)
 
 ---
@@ -14,7 +14,7 @@ All three MCUs remain 100% reversible to stock (`V3.02` + `V4.06`): factory fron
 |---|---|---:|---:|---:|---|
 | Front `LPC1752` Bootloader (S0–S1) | `0x0000..0x1FFF` | `8,192` B | `7,776` B | — | **Stock `PS2000T` USB MSC (untouched, read-only)** |
 | Front `LPC1752` Application (S2–S10) | `0x2000..0xAFFF` | `36,864` B | **`32,900` B** | **`3,964` B** | Native SCPI-style subset + 13-field `MEAS:STAT:BOTH?` + line-atomic USB TX + `USB_Reset_Event` + ACK-aware `*OPC?` + HMI (`0.5.6`; RAM `.data+.bss = 2,928 B`, `9,360 B` stack headroom) |
-| Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | **`11,968` B** | **`320` B** | Combined Front + selective CH1/CH2 Riser ISP updater (`0.2.0`, `UPD1` — **resident binary built from `98d1d69`** prior to `L3` `sysinit.c` swap; next updater rebuild will bump version to `0.2.1` with `L3` + `L6` `GPREG` clear) |
+| Front `LPC1752` Resident Updater (S11–S13) | `0xB000..0xDFFF` | `12,288` B | **`11,168` B** *(CI: `11,892` B)* | **`1,120` B** *(CI: `396` B)* | Combined Front + selective CH1/CH2 Riser ISP updater (`0.2.1`, `UPD1`, `L3` Flash timing + `L6` `GPREG` clear + `-flto`, bench-verified live) |
 | Front `LPC1752` Factory Cal (S14) | `0xE000..0xEFFF` | `4,096` B | `288` B | — | **Stock `FLASH_CAL` (untouched, read-only)** |
 | Front `LPC1752` User NVM (S15) | `0xF000..0xFFFF` | `4,096` B | `16 × 256` B | wear-leveled | CRC-32 persistent settings (`*SAV`/`*RCL`, long-press `PRESET`) + committed `CAL`/`QUAD` overlays *(M12 accepted trade-off: single-sector ~100 ms wrap erase every 16 saves; power loss during erase falls back safely to factory cal + defaults)* |
 | Riser `LPC1315` Flash (`CH1` & `CH2`, S0–S7) | `0x0000..0x7FFF` | `32,768` B | **`6,656` B** | **`26,112` B** | Permanent `OpenRiser v5.08` (`NO CRP`, `< 360 ms` cold boot) |
@@ -203,15 +203,41 @@ The EA-PS 2342-06B connects to the RPi5 (`vh-rp5` / `<rpi-host>`) USB port with 
 
 Full SCPI diff and client migration notes are in [scpi-middleware-vs-native-comparison.md](scpi-middleware-vs-native-comparison.md).
 
+### 5.1 Hands-Free Resident Updater & Front Firmware Upgrade Procedure (USB CDC)
+
+Because `ser2net` binds `/dev/ate-psu-ps2k` strictly to `ATTRS{serial}=="PS2342OPEN"`, the `0xB000` resident updater (`Serial="UPDATER1"`) is intentionally isolated from `:5025` TCP passthrough. Firmware updates must therefore run over **direct USB CDC** on the USB host (e.g. RPi5 `/dev/ttyACM*` or VirtualHere workstation COM port) while no TCP client holds `:5025`:
+
+1. **Quiesce downstream loads & release `:5025`:** Disconnect any upstream SCPI/TCP client holding `:5025` (for `ate-pdu-ext6ch`, open output taps and supply relays and send `PSU:LINK OFF` — see `ate-pdu-ext6ch/docs/firmware/psu-firmware-update-procedure.md`). `ser2net` releases `/dev/ttyACM*` immediately once the TCP socket closes; no `ser2net` or VirtualHere service restart is needed.
+2. **Verify no HV bench loads remain attached:** Entering `UPDATER1` / `updater_installer.bin` holds both `LPC1315` risers in reset (`OUT1`/`OUT2` drop to `0 V`) and normal app boot always starts with outputs OFF (`OUTP:ALL? = 0,0`).
+3. **Hands-free `0xB000` Resident Updater upgrade (only when upgrading the updater itself):**
+   ```bash
+   python3 tools/flash_front.py updater_installer.bin
+   ```
+   The existing resident updater flashes `updater_installer.bin` into `0x2000..0xAFFF` and reboots into it; `updater_installer.bin` verifies the `LPC1752` Part ID (`0x25001121`), erases/programs/byte-verifies Sectors 11–13 (`0xB000..0xDFFF`), shows `InStALL dOnE` on LCD, and automatically jumps into the newly installed `UPDATER1`.
+4. **Flash Front application (`ps2342_open.bin`) via the active `UPDATER1`:**
+   ```bash
+   python3 tools/flash_front.py ps2342_open.bin
+   ```
+   Page 0 (`0x2000`) is written last with per-page CRC-16 readback + full-image CRC-32 verification, followed by soft reboot back to `PS2342OPEN`.
+5. **Post-flash verification & cold power-cycle:**
+   - Verify `*IDN?`, `SYST:FW:VER?`, `SYST:ERR?` (`0,"No error"`), `OUTP:ALL?` (`0,0`), `DIAG:RISER?` (`fw=508 ram=0 err=0 pwm=13 wdt=0 ext=0x00`), `DIAG:STATE?` (`ok=1 rxerr=0 txdrop=0`), and `CAL:QUAD?` preserved in Sector 15 NVM.
+   - Run one AC cold power-cycle (`>= 4 s` off) and re-verify `SYST:FW:VER?`, `OUTP:ALL? == 0,0`, and `DIAG:RISER?` (confirming `L6` `GPREG` clear so the unit cold-boots cleanly into the application).
+   - Re-attach the upstream TCP client (e.g. `PSU:LINK ON` on `ate-pdu-ext6ch`) and verify `PSU:STAT? == UP` and `PSU:VER?`.
+
+**Live CI Artifact Verification Record (2026-12-16, GitHub Actions Run `49830609902`, Ubuntu `arm-none-eabi-gcc 14.2.1`):**
+- `updater_installer.bin` (`14,752 B`, embedding `Updater 0.2.1` `11,892 / 12,288 B`, `396 B` free) flashed via `0.2.0` in **`1.07 s`** → re-enumerated as `EA-PS2342-06B,UPDATER,0.2.1,0xB000`.
+- `ps2342_open.bin` (`34,160 B`, `2,704 B` free, `CRC32=0xD27DBEE4` padded) flashed via the new `Updater 0.2.1` + updated `tools/flash_front.py` in **`1.26 s`** → `SYST:FW:VER? = 0.5.6,5.08,5.08,0.2.1`, `SYST:ERR? = 0,"No error"`, both risers `fw=508 ram=0 err=0 wdt=0 rxerr=0`, Sector 15 `CAL:QUAD` intact (`CH1 19,-29`, `CH2 19,-8`).
+- Survived a `4 s` Shelly AC cold power-cycle cleanly (`OUTP:ALL? = 0,0`, `0.5.6,5.08,5.08,0.2.1`, `err=0 rxerr=0`) and reconnected cleanly to `ate-pdu-ext6ch` (`0.1.0.10`: `PSU:STAT? = UP`, `PSU:VER? = 0.5.6,5.08,5.08,0.2.1`).
+
 ---
 
 ## 6. Open Items & Deferred Backlog (Non-Blocking)
 
-The `0.5.6,5.08,5.08,0.2.0` release is signed off for both attended bench use and unattended ATE use. The non-blocking items below are tracked for future maintenance releases:
+The `0.5.6,5.08,5.08,0.2.1` release is signed off for both attended bench use and unattended ATE use. The non-blocking items below are tracked for future maintenance releases:
 
 - **USB TX / Diagnostics (`NIT-1`..`NIT-5`):**
   - `NIT-1` (`usbrst` / `rstbusy` counters in `DIAG:STATE?`), `NIT-2` (exact overflow byte count), `NIT-3` (`usb_cdc_discard_partial()`), and `NIT-5` (`.data + .bss = 2,928 B`, `9,360 B` stack headroom) are implemented in **`0.5.6`**; only the discriminating immediate-close `rstbusy >= 1` `[V]` bench capture remains optional.
   - **`NIT-4` (Multi-line block replies under stall):** `DIAG:STATE?`, `DIAG:RISER?`, `DIAG:LCD?`, and `DIAG:KEYS?` are atomic per line, not per multi-line block; after a reported `txdrop` increase, clients must treat in-flight diagnostic block replies as incomplete.
 - **Cold-Ambient NTC Verification (`N7`, when convenient):** Capture one cold-soak `DIAG:RISER?` reading (`temp` / `os16`) after standing at `<= 5 °C` to promote the `[I]` divider margin calculation to `[V]`.
 - **Riser Vector Table Padding (`G1`, next Riser build `v5.09`):** `firmware/riser/startup_riser.c:49-57` ends at IRQ 24 (ADC); LPC1315 IRQs 25–31 are never enabled in NVIC. Leaving the table at IRQ 24 is accepted for `v5.08`; pad through IRQ 31 if/when `v5.09` is built.
-- **Resident Updater (`0.2.1`, only if/when next rebuilt):** Resident `0xB000` updater `0.2.0` (`98d1d69`, `320 B` free) is untouched; any future rebuild must bump its version string to `0.2.1`, inherit `L3` (`sysinit.c`: `Chip_SYSCTL_SetFLASHAccess(FLASHTIM_100MHZ_CPU)` before `Chip_SetupXtalClocking()`), add `L6` (`GPREG0` clear on entry), and report size against the `320 B` budget.
+- **Resident Updater (`0.2.1`, DONE — live bench-verified 2026-12-16):** Upgraded resident `0xB000` updater to **`0.2.1`** with Tier A size cleanup, `-flto`, `L3` (`sysinit.c` Flash wait-state order), and `L6` (`GPREG0`/`GPREG1` clear on entry); verified end-to-end flashing CI `ps2342_open.bin` (`1.26 s`) and across a `4 s` AC cold power-cycle (`SYST:FW:VER? = 0.5.6,5.08,5.08,0.2.1`).

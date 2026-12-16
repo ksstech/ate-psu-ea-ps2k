@@ -19,10 +19,10 @@ Ready-to-use metadata, release notes, and community posts for publishing `ate-ps
   - `tools/audit_outreach_targets.py` (read-only `gh api` scan of third-party EA-PS 2000B repos)
   - `docs/outreach/eevblog_showcase.bbcode`, `docs/outreach/eez_envox_forum.md`, `docs/outreach/hackaday.md`, `docs/outreach/reddit_and_hn.md`
 
-- **GitHub Release (`v0.5.6`) Assets:**
-  - `ps2342_open.bin` (`Front 0.5.6`, `32,900 B`, `CRC32=0x239B52B7`)
-  - `riser_open_flash.bin` (`OpenRiser v5.08`, `6,656 B`, `NO CRP`, `CRC32=0x3AD7CD6A`)
-  - `updater_installer.bin` (`0xB000` Resident Updater installer)
+- **GitHub Release (`v0.5.6`) Assets (built & verified automatically by `.github/workflows/build-release.yml`):**
+  - `ps2342_open.bin` (`Front 0.5.6`, CI-built & live bench-verified)
+  - `riser_open_flash.bin` (`OpenRiser v5.08`, hard-pinned `NO CRP` `0x02FC = 0xFFFFFFFF`)
+  - `updater_installer.bin` (`0xB000` Resident Updater `0.2.1` hands-free installer, live bench-verified)
   - `dumper.bin` (Stage 1 read-only stock backup dumper)
   - `SHA256SUMS.txt`
 

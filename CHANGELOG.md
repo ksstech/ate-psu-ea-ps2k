@@ -3,6 +3,16 @@
 Commits happen at regular intervals once changes are agreed upon, tested, and verified; pushing is the owner's responsibility.  
 **Version schemes (`G3`):** Entries in this file use repository milestone numbers (`0.0.x`), while on-device firmware versions (`SYST:FW:VER?`) follow independent component versions: Front `LPC1752` (`0.5.x`), Riser `LPC1315` (`v5.0x`), and Resident Updater (`0.2.x`).
 
+## 0.0.31 - 2026-12-16 (CI Build Verified Live on Hardware: Updater 0.2.1 + Front 0.5.6 + Upgrade Procedure Docs)
+
+- **CI & Live Bench Verification (`SYST:FW:VER? = 0.5.6,5.08,5.08,0.2.1`):**
+  - Verified GitHub Actions `Build & Release Firmware` (Ubuntu 26.04, `arm-none-eabi-gcc 14.2.1`, run `49830609902`) building all 4 release images cleanly (`ps2342_open.bin` `34,160 B`, `riser_open_flash.bin` `6,912 B` `NO CRP`, `updater_installer.bin` `14,752 B` embedding `Updater 0.2.1` `11,892 B`, `dumper.bin` `14,064 B`).
+  - Flashed CI-built `updater_installer.bin` (`0.2.1`) hands-free over USB CDC in `1.07 s` → re-enumerated as `EA-PS2342-06B,UPDATER,0.2.1,0xB000`.
+  - Flashed CI-built `ps2342_open.bin` (`0.5.6`) via the new `Updater 0.2.1` and updated `tools/flash_front.py` in `1.26 s` → verified `0.5.6,5.08,5.08,0.2.1`, `SYST:ERR? = 0,"No error"`, both risers `fw=508 ram=0 err=0 wdt=0 rxerr=0`, and Sector 15 `CAL:QUAD` intact.
+  - Verified `4 s` AC cold power-cycle recovery (`OUTP:ALL? = 0,0`, `0.5.6,5.08,5.08,0.2.1`, `L6` `GPREG` clear) and clean reconnect to `ate-pdu-ext6ch` (`PSU:STAT? = UP`, `PSU:VER? = 0.5.6,5.08,5.08,0.2.1`).
+- **Documentation:**
+  - Documented the hands-free USB CDC resident updater & front firmware upgrade procedure in `docs/stage3-bench-verification.md` §5.1; updated `README.md`, `TODO.md`, and `docs/public-launch-kit.md` to `0.5.6,5.08,5.08,0.2.1`.
+
 ## 0.0.30 - 2026-12-16 (CI/Release Pipeline, Cross-Platform CMake Fixes, Exposure Assets & Outreach Automation)
 
 - **Cross-Platform Build & Tool Fixes:**

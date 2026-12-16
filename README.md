@@ -28,13 +28,13 @@ Verified end-to-end on bench unit **EA-PS 2342-06B** (`0–42 V / 6 A / 100 W ×
 
 ---
 
-## Current Production Release (`SYST:FW:VER?` → `0.5.6,5.08,5.08,0.2.0`)
+## Current Production Release (`SYST:FW:VER?` → `0.5.6,5.08,5.08,0.2.1`)
 
 | MCU / Region | Firmware | Flash Used / Capacity | Free | Notes |
 |---|---|---:|---:|---|
-| Front `LPC1752` App (`0x2000..0xAFFF`) | **`0.5.6`** | `32,900 / 36,864` B | `3,964` B | RAM `.data + .bss = 2,928 B` (`9,360 B` stack headroom below `0x10003000`); line-atomic USB TX + `USB_Reset_Event`, ACK-aware `*OPC?`, 13-field `MEAS:STAT:BOTH?`, Sector 15 wear-leveled NVM |
-| Front `LPC1752` Resident Updater (`0xB000..0xDFFF`) | **`0.2.0`** | `11,968 / 12,288` B | `320` B | Combined hands-free USB CDC IAP updater for Front (`0x2000..0xAFFF`) and selective CH1/CH2 `LPC1315` UART ISP flashing (`NO CRP` `0x02FC = 0xFFFFFFFF` enforced) |
-| CH1 & CH2 `LPC1315` Risers (`0x0000..0x7FFF`) | **`OpenRiser v5.08`** | `6,656 / 32,768` B | `26,112` B | Direct Flash boot (`< 360 ms`), `13-bit` PWM, `1.0 MHz` `32×` ADC + median + IIR, `CAL:QUAD`, `VOLT:SLEW`, `POW:LIM`, `250 ms` WWDT, `MEAS:PEAK?`, NTC plausibility |
+| Front `LPC1752` App (`0x2000..0xAFFF`) | **`0.5.6`** | `32,900 / 36,864` B *(CI: `34,160` B)* | `3,964` B *(CI: `2,704` B)* | RAM `.data + .bss = 2,928 B` (`9,360 B` stack headroom below `0x10003000`); line-atomic USB TX + `USB_Reset_Event`, ACK-aware `*OPC?`, 13-field `MEAS:STAT:BOTH?`, Sector 15 wear-leveled NVM |
+| Front `LPC1752` Resident Updater (`0xB000..0xDFFF`) | **`0.2.1`** | `11,168 / 12,288` B *(CI: `11,892` B)* | `1,120` B *(CI: `396` B)* | Combined hands-free USB CDC IAP updater for Front (`0x2000..0xAFFF`) and selective CH1/CH2 `LPC1315` UART ISP flashing (`L3` + `L6` + `-flto`, `NO CRP` `0x02FC = 0xFFFFFFFF` enforced) |
+| CH1 & CH2 `LPC1315` Risers (`0x0000..0x7FFF`) | **`OpenRiser v5.08`** | `6,656 / 32,768` B *(CI: `6,912` B)* | `26,112` B *(CI: `25,856` B)* | Direct Flash boot (`< 360 ms`), `13-bit` PWM, `1.0 MHz` `32×` ADC + median + IIR, `CAL:QUAD`, `VOLT:SLEW`, `POW:LIM`, `250 ms` WWDT, `MEAS:PEAK?`, NTC plausibility |
 
 ### Supported Hardware Models
 Nominal voltage, current, and power ratings are read directly from the unit's untouched factory `FLASH_CAL` and riser EEPROM at boot (nothing is hardcoded to 42 V / 6 A):
@@ -97,7 +97,7 @@ python3 tools/flash_front.py backups/ps2342-06b_v3.02_stock.bin
 | `firmware/app/` | Bare-metal `LPC1752` front-panel application (`0.5.6`, native SCPI-style subset, HMI, Sector 15 NVM). |
 | `firmware/dumper/` | Stage 1 flash dumper (`dumper.elf`) plus shared front-MCU files: `sysinit.c` (`ps2342_open.elf`, `updater.elf`, `updater_installer.elf`), `startup_lpc1752.c` & `lcd_status.c` (`updater_installer.elf`), and shared headers (`board_pins.h`, `usb_cdc.h`, `app_usbd_cfg.h`, `seg7_font.h`). |
 | `firmware/riser/` | Bare-metal `LPC1315` riser firmware (`OpenRiser v5.08`, Flash-linked with hard-pinned `NO CRP` and clean-room `riser_ee.h`). |
-| `firmware/updater/` & `firmware/updater_installer/` | Combined resident `0xB000` Front + Riser Mini-Updater (`0.2.0`) and hands-free installer. |
+| `firmware/updater/` & `firmware/updater_installer/` | Combined resident `0xB000` Front + Riser Mini-Updater (`0.2.1`) and hands-free installer. |
 | `third_party/lpcopen/` | NXP Semiconductors LPCOpen HAL (`lpc_chip_175x_6x`, `lpc_chip_13xx`); see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md). |
 | `tools/` | Cross-platform page-0-last flashers (`flash_front.py`, `flash_riser.py`), `NO CRP` image auditor (`patch_lpc1315_flash.py`), DMM calibration (`cal_voltage_dmm.py`, `cal_current_dmm.py`), and HIL/scope suites (`hil_test.py`, `test_inc1_safety.py`, `test_inc2_ate.py`, `test_inc3_scope.py`, `test_n16_usb_reset.py`, `test_riser_r3.py`, `test_release_051.py`, `test_front_panel.py`). |
 | [docs/stage3-bench-verification.md](docs/stage3-bench-verification.md) | Complete Flash memory map, SCPI-99 quick reference, calibration data, RPi5 Option B2 (`ser2net` + VirtualHere) deployment, and open items. |
