@@ -464,6 +464,7 @@ Commits happen at regular intervals once changes are agreed upon, tested, and ve
 
 - **Toolchain Installed:**
   - Installed `Arm.GnuArmEmbeddedToolchain` (`14.2.1`, GNU `objdump 2.43.1`) via `winget` and disassembled `backups/ps2342-06b_v3.02_stock.bin` at Flash base `0x00002000`.
+  - Side effect (found 2026-12-17): winget ran the installer with `/S /P /R`; `/P` (add to PATH) left the Win11 User PATH with only the toolchain `bin` entry - git (MinGit), Python, `py`, `winget`, Poppler and others were no longer found in new shells. Restored 2026-12-17; record and rule (install with `--override "/S"`, call the toolchain by full path) in `DevSpace/tools/vs-code/KNOWLEDGE.md` section 7.5.
 - **Stock `V3.02` Static Analysis Findings:**
   - Unpacked ARMCC LZ77 `.data` image (`0xA2F4` -> `0x10000000..0x100005F3`), confirming `V3.02 05.12.12`, `12 MHz` crystal -> `72 MHz` CCLK / `48 MHz` USB, and `FLASH_CAL` at `0x0000E000` (exact layout match with `UnifiedEngineering`).
   - Verified 1-to-1 GPIO pinout match (`0x5BA0`) with `UnifiedEngineering/gpiomap.h` across Ports 0, 1, 2, and 4 (encoders, buttons, HT1621 LCD SPI, Tracking LED, CH1/CH2 `RESET`/`ISP` pins, `UART0`/`UART1`).
