@@ -2,10 +2,10 @@
 
 ## Public Release & Community Outreach (`P3.1`–`P3.3`)
 
-- [ ] **GitHub Public Launch:** Push `master`, set repository visibility to Public, set GitHub About description and 17 Topics from [docs/public-launch-kit.md](docs/public-launch-kit.md) §1.
-- [ ] **GitHub Release `v0.5.6`:** Tag `v0.5.6` and upload `ps2342_open.bin`, `riser_open_flash.bin`, `updater_installer.bin`, and `SHA256SUMS.txt`.
+- [x] **GitHub Public Launch:** Pushed `master`, set repository visibility to Public, set GitHub About description, all 20 Topics (`tools/publish_github.py`), and enabled GitHub Discussions. *(Upload `docs/figures/social_preview.png` in Settings → General → Social preview.)*
+- [x] **GitHub Release `v0.5.6`:** Published [`v0.5.6`](https://github.com/ksstech/ate-psu-ea-ps2k/releases/tag/v0.5.6) with CI-built & bench-verified `ps2342_open.bin`, `riser_open_flash.bin`, `updater_installer.bin` (`0.2.1`), `dumper.bin`, and `SHA256SUMS.txt`.
 - [ ] **EEVblog (`P3.2.1`):** Post showcase thread in *Test Equipment* (draft in [docs/public-launch-kit.md](docs/public-launch-kit.md) §2) with Rigol MHO98 scope figures; reply politely to relevant existing EA-PS 2000B threads.
-- [ ] **GitHub Cross-Links (`P3.2.2`):** Link prominently from `ksstech/eez-psu-ps2k` README; post helpful notes on active EA-PS 2000B driver repo issues/discussions asking about SCPI or 10-bit resolution.
+- [x] **GitHub Cross-Links (`P3.2.2`):** Linked prominently from `ksstech/eez-psu-ps2k` README (`f5454e6`); audited 4 third-party repos (`docs/outreach/github_targets_audit.md`) and posted follow-up on [`wittrup/EA-PS2000B#1`](https://github.com/wittrup/EA-PS2000B/issues/1#issuecomment-7777469422).
 - [ ] **Additional Communities (`P3.3`):**
   - [ ] **EEZ Studio / Envox Forum:** Showcase native SCPI-99 + EEZ Studio integration for EA-PS 2000B Triple.
   - [ ] **Hackaday.io:** Create a concise project page with scope captures and link to GitHub (high search-engine authority).
